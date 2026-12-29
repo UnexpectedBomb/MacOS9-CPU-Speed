@@ -18,7 +18,7 @@ Every G4 laptop that Apple made for Mac OS X only, from 2003 on, has two process
 PowerBook5,1 start at the slower one, and Mac OS 9 leaves them there. With my ROM file, CPU Speed switches those marked Tested, and should
 switch those marked Expected. Their slower speed is exactly half.
 
-| Laptop | Model identifier | Full speed | Slow speed | CPU Speed |
+| Laptop | Model identifier | Full speed | Slow speed | Compatiblity |
 |---|---|---|---|---|
 | PowerBook G4 15-inch, 2004 | PowerBook5,4 | 1.5 GHz | 750 MHz | **Tested,** works |
 | iBook G4 14-inch, mid 2005 | PowerBook6,7 | 1.42 GHz | 710 MHz | **Tested,** works |
