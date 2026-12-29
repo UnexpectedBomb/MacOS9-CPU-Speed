@@ -9,10 +9,15 @@
  * sensors from the device tree. The speed switching is 1.0's, unchanged. From 1.1 Get Info's long string is the
  * number alone, in every build, QEMU's included (checked by
  * scripts/check-vers.py in build-cpuspeed.sh). What a build is goes in its log's first line (CS_BUILD_TAG).
- * CS_QTEST is QEMU's build (build-cpuspeed.sh qtest: stand-in sensors), never a Mac's; its banner says so. */
-#define CS_VERSION     "1.1"
+ * CS_QTEST is QEMU's build (build-cpuspeed.sh qtest: stand-in sensors), never a Mac's; its banner says so.
+ *
+ * 1.2 (2026-12-28) has the heat brake on every laptop whose speed it can switch (PowerBook5,4 to 5,7, 6,4, 6,5, 6,7 and
+ * 6,8), each with Mac OS X's limits for that model; pairs the limits with the chip's registers as Mac OS X does (1.0
+ * and 1.1 had the PowerBook5,4's first two the other way round: 76 and 75 C); and reads the ADT7467 as well as the
+ * ADT7460 (cpuspeed_heat.h). The speed switching, the graph and the brake's rule are 1.0's, unchanged. */
+#define CS_VERSION     "1.2"
 #define CS_VERS_MAJOR  0x01
-#define CS_VERS_MINOR  0x10                 /* BCD: the minor digit high, the bug-fix digit low (1.1 = 1.1.0) */
+#define CS_VERS_MINOR  0x20                 /* BCD: the minor digit high, the bug-fix digit low (1.2 = 1.2.0) */
 #define CS_VERS_STAGE  release              /* 0x80; Retro68's multiversal 'vers' type has no "final" */
 #define CS_VERS_STAGE_BYTE 0x80
 #define CS_VERS_REV    0

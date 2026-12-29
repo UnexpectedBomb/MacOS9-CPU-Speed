@@ -3,8 +3,8 @@
  * for run 47.
  * SPDX-License-Identifier: GPL-2.0-or-later (the KeyWest code it includes is ported from Linux: keywest_i2c.h)
  *
- * WHAT IT DOES. The PowerBook5,4's 7447A runs at full clock (1.5 GHz) or half (750 MHz) by HID1's DFS bit, with
- * the core voltage chosen by mac-io's cpu-vcore-select GPIO. This driver:
+ * WHAT IT DOES. A PowerBook's or iBook's 7447A runs at full clock or half (1.5 GHz or 750 MHz on the PowerBook5,4) by
+ * HID1's DFS bit, with the core voltage chosen by mac-io's cpu-vcore-select GPIO. This driver:
  *   - runs the mode the panel saved (Full, Half or Automatic) from start-up on, before the desktop;
  *   - samples the processor's load every 100 ms: the share of the time the NanoKernel's idle task did NOT get
  *     (MP call 60, cpuspeed_nk.h; QEMU, 2026-12-19: 85% idle at an idle Finder, 0.3% while an app spins);
@@ -14,10 +14,11 @@
  *   - goes to full speed in the sleep queue's sleep demand, so every sleep is at full clock on full voltage (run
  *     20: the only state OS 9's wake gets through), and runs the mode again after the wake;
  *   - keeps the last minute of load, a point a second, with the clock that ran, for the panel's graph;
- *   - (0.1d2) brakes for heat as Mac OS X 10.4 does on this Mac (cpuspeed_heat.h): every 5 s it reads the ADT7460's
- *     three temperatures, and while any is in Tiger's hot band (from 76, 75 or 82 C) the processor runs at half
- *     speed in Full and Automatic, until every one is back in its cool band (74, 73 or 80 C and below). Since 0.1d4
- *     the reads run at secondary interrupt level, so a game cannot hold them off (run 48: 124 s in UT under 0.1d2);
+ *   - (0.1d2; on every laptop it can switch since 1.2) brakes for heat as Mac OS X does on the same model
+ *     (cpuspeed_heat.h): every 5 s it reads the temperature chip's three sensors, and from the moment one reaches its
+ *     limit (76, 75 or 82 C on the PowerBook5,4) the processor runs at half speed in Full and Automatic, until every
+ *     one is back at its second limit or below (74, 73 and 80 C). Since 0.1d4 the reads run at secondary interrupt
+ *     level, so a game cannot hold them off (run 48: 124 s in UT under 0.1d2);
  *   - logs every switch, sleep message, fault and heat-brake change to "CPU Speed Log" in the System Folder.
  * On a Mac where the speed cannot be switched (not a 7447A, a ROM without call 113, no cpu-vcore-select: QEMU is
  * all three) it still samples the load, runs Automatic's rule and keeps the graph, and switches nothing.
@@ -29,20 +30,28 @@
  *
  * EXECUTION LEVELS (irq-audit.py checks the call graph; re-run it after any change that moves work):
  *   CsTickTask   Time Manager, every 100 ms: interrupt level. The sample, Automatic, the graph, the switch,
- *                PostNM. Memory, MP calls 60 and 113, the GPIO byte.
+ *                PostNM. Memory, MP calls 60 and 113, the GPIO byte. With virtual memory on, OS 9 defers a Time
+ *                Manager task that comes while it brings a page in, and runs it afterwards at task level ("Inside
+ *                Macintosh: Memory", 3-12; the iBook in run 12: 670 of 6545 ticks). Nothing here minds: from
+ *                task level QueueSecondaryInterruptHandler runs the pass at once, inside the tick, at secondary
+ *                interrupt level (it calls CallSecondaryInterruptHandler2: read in the ROM's DriverServicesLib).
  *   CsUpTask     Time Manager, one-shot, 2 ms after an up switch raised the voltage: interrupt level. The switch.
  *   CsSleepProc  the sleep queue: called by the Power Manager at whatever level it sleeps from; treated as
  *                interrupt level. The switch (synchronous full speed), ring records, flags.
  *   PostNM       any level: CompareAndSwap, then NMInstall.
  *   HeatSih      (0.1d4) the heat brake's pass, a secondary interrupt handler the tick queues every 5 s
  *                (QueueSecondaryInterruptHandler; cpuspeed_heat.h's HeatDue says when): SECONDARY INTERRUPT LEVEL.
- *                The KeyWest transfers to the ADT7460, the sensors' states, the brake, and its records (gRh); no log
- *                line and no TickCount. The controller is shared: Keyboard Light writes the LMU on it (channel 0),
- *                and the CPU temperature module reads this same ADT7460. OS 9 runs one secondary interrupt handler
- *                at a time, and from Keyboard Light 0.2d2 and the module's test build 1.9t1 on (with VM off), each
- *                makes its transfers inside one too (CallSecondaryInterruptHandler2 from task level), so no transfer
- *                can cut into another. (0.1d2
- *                and 0.1d3 read from accRun to stay at task level with them; run 48 showed a game gives accRun
+ *                The KeyWest transfers to the temperature chip, the sensors' states, the brake, and its records
+ *                (gRh); no log line and no TickCount. The controller is shared: Keyboard Light writes the LMU on it
+ *                (channel 0), and the CPU temperature module reads this same chip. OS 9 runs one secondary interrupt
+ *                handler at a time, and from Keyboard Light 0.2d2 and the module's test build 1.9t1 on (with VM off),
+ *                each makes its transfers inside one too (CallSecondaryInterruptHandler2 from task level), so no
+ *                transfer can cut into another. With VM on the module reads at task level, and a pass can come in the
+ *                middle of its transfer: since 1.2 the pass looks at the controller's BUSY bit first and then leaves
+ *                it alone (HeatYield). BUSY is set from the module's start to its stop. Two short gaps stay: while it
+ *                sets its registers before the start, and between the stop and its next look. A pass that lands there
+ *                can cost the module one reading (a wrong one, or none); the brake's own readings are right either way.
+ *                (0.1d2 and 0.1d3 read from accRun to stay at task level with them; run 48 showed a game gives accRun
  *                nothing: 124 s in UT.) The waits are timed by the timebase (KwTicks), not TickCount.
  *   HeatTestSih  (0.1d4) the brake test's bands, by CallSecondaryInterruptHandler2 from the panel's call: SECONDARY
  *                INTERRUPT LEVEL, so the pass never sees them half changed.
@@ -53,9 +62,11 @@
  *   everything else, and every log line: TASK LEVEL (CsInstall at INIT time, CsNmResp, CsPanelCall, HeatLog).
  *                HeatFind's transfers at INIT time are made at task level: the tick is not installed yet, and the
  *                other two programs start theirs from task level, so nothing can run one meanwhile.
- * The rings (cpuspeed_logic.h) have one producer each: the two Time Manager tasks share gRt (they never interrupt
- * each other), the sleep proc has gRs (it may be interrupted by the tasks, never the other way round), and the heat
- * pass has gRh (the secondary interrupt handlers run one at a time; at INIT time HeatFind fills it before any).
+ * The rings (cpuspeed_logic.h) have one producer each: the two Time Manager tasks share gRt (at interrupt level they
+ * never interrupt each other; inside one that virtual memory put off to task level the other leaves the switch alone,
+ * SwEnter, and at worst one record is lost or two are mixed into one), the sleep proc has gRs (it may be interrupted by
+ * the tasks, never the other way round), and the heat pass has gRh (the secondary interrupt handlers run one at a time;
+ * at INIT time HeatFind fills it before any).
  *
  * IDLE SLEEP. Every NMInstall counts as activity to OS 9's idle-sleep clock (measured: a program that posts one more
  * often than every 10 s keeps the Mac from sleeping by itself). So this driver posts only
@@ -67,9 +78,11 @@
  * lines wait in the buffer), so the disk is not kept spinning. The heat pass itself (secondary interrupt level)
  * posts nothing either: during a game its records wait in gRh, and the game's end brings accRun back.
  *
- * CS_QTEST (QEMU only, never staged; Keyboard Light's KL_QTEST is the model): QEMU's Mac has no ADT7460, so three
- * stand-in sensors give made-up readings that follow the load, each "transfer" a 0.5 ms spin on the timebase, and the
- * pass's schedule, its handler, its records and the log run as on the AlBook. A different build, for that one test.
+ * CS_QTEST (QEMU only, never staged; Keyboard Light's KL_QTEST is the model): QEMU's Mac has no temperature chip, so a
+ * stand-in plays one, for the model CS_QTEST_MODEL names (54 = PowerBook5,4). Its sensors give made-up readings that
+ * follow the load, each "transfer" a 0.5 ms spin on the timebase. Everything above the transfer (the sensors' pairing,
+ * the chip's ID and format, the pass's schedule and handler, the records, the log) is the Macs' own code. A different
+ * build, for that one test.
  */
 #include <MacTypes.h>
 #include <MacMemory.h>
@@ -285,27 +298,40 @@ static UniversalProcPtr  gPanelUPP;
 /* the heat brake (0.1d2). Since 0.1d4 the sensors' state is written by the pass (HeatSih) and the brake test
  * (HeatTestSih), both at secondary interrupt level, where the OS runs one handler at a time, and by HeatFind at INIT
  * time before either can run; task level reads it, for the log and the panel. */
-#define kHeatMax        3                     /* the ADT7460's three temperatures                               */
+#define kHeatMax        kHeatRegs             /* the chip's three temperatures                                  */
 #define kRunTicks       300                   /* accRun every 5 s (dCtlDelay): the log's task-level time        */
 #define kHeatTraceTicks 3600UL                /* a temperature line in the log at most once a minute ...        */
 #define kHeatQuietTicks 36000UL               /* ... and at least every 10 minutes                              */
 /* kHeatGapLong, a gap of 15 s between passes (or accRuns), is cpuspeed_heat.h's, with accRun's gap rule */
+#define kAdtId          0x3D                  /* the chip's device ID ...                                       */
+#define kChipADT7460    0x27                  /* ... of an ADT7460 (read on the AlBook, 2026-12-08), and        */
+#define kChipADT7467    0x68                  /* ... of an ADT7467 (its data sheet's register map)              */
+#define kAdtCompany     0x3E                  /* its maker: 0x41, Analog Devices                                */
+#define kAdtConfig5     0x7C                  /* the ADT7467's alone: bit 0, its number format (HeatDecode)     */
+#define kHeatFailFmt    0x100                 /* in kEvHeatFail's a: it was the format register's read ...      */
+#define kHeatFailId     0x200                 /* ... or the device ID's (HeatFormat makes both)                 */
 typedef struct HeatSensor {
-    UInt32   id;                              /* its sensor-id: Tiger's index into the table                    */
-    UInt8    reg;                             /* its ADT7460 register (the node's reg)                          */
-    char     where[28];                       /* its "location"                                                 */
-    HeatBand band[kHeatStates];               /* the bands in force: Tiger's, or the brake test's               */
+    UInt32   id;                              /* its sensor number, Mac OS X's: the row of this Mac's limits    */
+    UInt8    reg;                             /* its register on the chip: 0x26, 0x25 or 0x27                   */
+    char     where[28];                       /* its name in the tree's "hwsensor-location"                     */
+    HeatBand band[kHeatStates];               /* the bands in force: this Mac's own, or the brake test's        */
     UInt32   state;                           /* 0-3, or kHeatOver                                              */
     SInt32   t, tMax, tTraced;                /* the last reading (kHeatNoRead: none), the highest, the last logged */
     UInt32   fails, failRun;                  /* reads that failed; in a row                                    */
 } HeatSensor;
 static HeatSensor        gHs[kHeatMax];
 static int               gHn;                 /* sensors read: 0 = no brake on this Mac                         */
+static const HeatRow    *gHeatTab;            /* this Mac's limits (cpuspeed_heat.h); NULL = none               */
 static UInt32            gHeatBits;           /* kCsHeat*                                                       */
 static KW                gKw;
 static int               gKwChan;
 static UInt8             gKwRate, gAdt7;
-static UInt32            gHeatPlat;           /* Tiger's thermal state of the Mac                               */
+static UInt8             gHeatChip;           /* the chip's device ID: 0x27 an ADT7460, 0x68 an ADT7467 ...     */
+static Boolean           gHeatChipSeen;       /* ... once it has told one: see HeatIdOpen                       */
+static UInt8             gHeatFmt;            /* an ADT7467's register 0x7C, as last read ...                   */
+static Boolean           gHeatFmtSeen, gHeatOff64;   /* ... if it was; its readings are Offset 64 (bit 0 clear) */
+static UInt32            gHeatBusy, gHeatBusyRun;    /* passes given up to a busy controller: all; in a row     */
+static UInt32            gHeatPlat;           /* the Mac's thermal state, as Mac OS X counts it                 */
 static UInt32            gHeatPasses, gHeatPassTick, gHeatGapMax, gHeatGapsLong, gHeatFails, gHeatDeadPasses;
 static UInt32            gHeatWakesSeen, gHeatOnAt, gHeatOns;
 static CsRing            gRh;                 /* the heat pass's events (0.1d4): its handler is the one producer */
@@ -343,10 +369,10 @@ static void PostNM(void)                                   /* ANY LEVEL */
 /* ------------------------------------------------------------------------------- the 100 ms tick ---- */
 static UInt32 Target(UInt32 avg, UInt16 *src)               /* ANY LEVEL: the clock wanted now */
 {
-    if (gSleeping) { *src = kSrcSleep; return kCsClkFull; }  /* Tiger's actionFullPower: whatever the heat */
+    if (gSleeping) { *src = kSrcSleep; return kCsClkFull; }  /* as Mac OS X (actionFullPower): whatever the heat */
     *src = kSrcMode;
     if (gMode == kCsModeHalf) return kCsClkHalf;
-    if (gHeatBrake) { *src = kSrcHeat; return kCsClkHalf; }  /* Tiger's thermal veto: Full and Automatic halved */
+    if (gHeatBrake) { *src = kSrcHeat; return kCsClkHalf; }  /* the heat brake: Full and Automatic halved */
     if (gMode == kCsModeAuto) {
         if (!(gCaps & kCsCapLoad)) return kCsClkFull;     /* no load figures: Automatic runs at full speed */
         *src = kSrcAuto;
@@ -426,7 +452,7 @@ static pascal void CsTickTask(TMTaskPtr t)                  /* INTERRUPT LEVEL, 
             gUpArmed = 1;
             PrimeTime((QElemPtr)&gUpTM, 2);
         }
-        if (!gSleeping && gSw.state == kSwIdle && (gTick % 10) == 0) SwVerify(&gSw, &gRt);
+        if (!gSleeping && gSw.state == kSwIdle && (gTick % 10) == 0) SwVerify(&gSw, &gRt, gTick);
         Publish();
     }
 
@@ -443,6 +469,11 @@ static pascal void CsTickTask(TMTaskPtr t)                  /* INTERRUPT LEVEL, 
      * when; a refused queue is counted, cleared, and tried again 5 s later. */
     if (gHn) {
         UInt32 stale = gHsc.stale;
+#ifdef CS_QTEST
+        /* QEMU with virtual memory on: the first tick at task level brings a pass, so every such run shows one queued
+         * from there (few ticks run there, and chance alone gave them none) */
+        if (lvl == kTaskLevel && gHeatPasses && !gQAt[kTaskLevel] && !gHeatQueued) gHsc.qTick = gTick - kHeatEvery;
+#endif
         if (HeatDue(&gHsc, gTick, gHeatWakes, gSleeping != 0, &gHeatQueued)) {
             OSStatus qs = QueueSecondaryInterruptHandler(HeatSih, NULL, NULL, NULL);
             gQAt[lvl]++;                                    /* queued from this level: the log counts each */
@@ -487,7 +518,7 @@ static pascal long CsSleepProc(long message, SleepQRecPtr q)  /* ANY LEVEL: neve
     switch (message) {                                      /* a sleep's messages are recorded; any other is counted */
     case kSleepRequest: case kSleepDemand: case kSleepWakeUp: case kSleepRevoke: case kSleepNow:
     case kSuspendRequest: case kSuspendDemand: case kSuspendRevoke: case kSuspendWakeUp:
-        RingPut(&gRs, kEvSleepMsg, (UInt16)message, 0, 0);
+        RingPut(&gRs, kEvSleepMsg, (UInt16)message, (UInt32)CurrentExecutionLevel() + 1, 0);
         break;
     default:                                                /* e.g. idle messages: never a reason to post */
         gOtherMsgs++; gOtherLast = (UInt32)message;
@@ -508,11 +539,12 @@ static pascal long CsSleepProc(long message, SleepQRecPtr q)  /* ANY LEVEL: neve
             if (HwDfs(kNKDFSRead, &hid1) != 0) hid1 = 0;
             g = HwGpioRd();
             RingPut(&gRs, kEvWake, 0, hid1, g);
-            SwVerify(&gSw, &gRs);                           /* the clock as it came back; a low select fixed */
+            SwLeave(&gSw);                                  /* no step outlives a sleep: this look is never refused */
+            SwVerify(&gSw, &gRs, gTick);                    /* the clock as it came back; a low select fixed */
         }
         gResetWanted = 1;                                   /* Automatic, the sampler and the graph start afresh */
-        gHeatBrake = 0;                                     /* Tiger's restoreThermalState: the Mac's thermal state */
-        gHeatWakes++;                                       /* and every sensor's back to 0; the next pass reads */
+        gHeatBrake = 0;                                     /* restoreThermalState: the Mac's thermal state and */
+        gHeatWakes++;                                       /* every sensor's back to 0; the next pass reads */
         gSleeping = 0;                                      /* last: the ticks run the mode again */
         gWakeSeen = 1;
         if (gSh) Publish();
@@ -634,6 +666,26 @@ static const char *QueuedText(char *b, size_t n)            /* TASK LEVEL: the l
     return b;
 }
 
+/* What an ADT7467's bytes are, by bit 0 of its register 0x7C (cpuspeed_heat.h, HeatDecode). */
+static const char *FormatText(Boolean off64) { return off64 ? "Offset 64 (the byte less 64)" : "two's complement"; }
+
+static const char *ChipName(UInt8 id)                       /* TASK LEVEL: a device ID, for the log */
+{
+    return id == kChipADT7460 ? "an ADT7460" : id == kChipADT7467 ? "an ADT7467"
+         : "neither an ADT7460's nor an ADT7467's: its readings are taken as two's complement";
+}
+
+static const char *ChipText(char *b, size_t n)              /* TASK LEVEL: the chip, and an ADT7467's number format */
+{
+    if (!gHeatChipSeen) snprintf(b, n, "it has not told its device ID yet, so no sensor is read");
+    else if (gHeatChip == kChipADT7467 && gHeatFmtSeen)
+        snprintf(b, n, "an ADT7467, its register 0x7C 0x%02X: %s", (unsigned)gHeatFmt, FormatText(gHeatOff64));
+    else if (gHeatChip == kChipADT7467) snprintf(b, n, "an ADT7467, its number format not read yet");
+    else if (gHeatChip == kChipADT7460) snprintf(b, n, "an ADT7460");
+    else snprintf(b, n, "device ID 0x%02X, neither an ADT7460 nor an ADT7467: every pass asks again", (unsigned)gHeatChip);
+    return b;
+}
+
 /* "51 / 53 / 57 C" from a record's packed readings ("-" for no reading). */
 static void PackedTemps(UInt32 w, char *b, int max)
 {
@@ -673,11 +725,11 @@ static Boolean EvLine(const CsEvent *e)
            (unsigned long)e->b, Hid1Text(e->b), g);
         break;
     case kEvFault:
-        Lg("%s  !! FAULT %u: %s (read 0x%08lX, 0x%08lX); no new switch for 10 s", t, (unsigned)e->a, FaultText(e->a),
-           (unsigned long)e->b, (unsigned long)e->c);
+        Lg("%s  !! FAULT %u: %s (read 0x%08lX, 0x%08lX)%s", t, (unsigned)e->a, FaultText(e->a), (unsigned long)e->b,
+           (unsigned long)e->c, e->a <= kFltDfsDown ? "; no new switch for 10 s" : "");   /* SwFault's four hold it off */
         break;
-    case kEvSleepMsg:
-        Lg("%s  the sleep queue: message %u (%s)", t, (unsigned)e->a, SleepMsgText(e->a));
+    case kEvSleepMsg:                                       /* 1.2: with the level the Power Manager called it at */
+        Lg("%s  the sleep queue: message %u (%s), at %s", t, (unsigned)e->a, SleepMsgText(e->a), LevelText(e->b));
         break;
     case kEvSleepFull:
         GpioText(e->c, g, sizeof g);
@@ -715,9 +767,9 @@ static Boolean EvLine(const CsEvent *e)
         int lo = (int)((e->b >> 8) & 0xFF), hi = (int)((e->b >> 16) & 0xFF);
         const HeatSensor *h = (i < (UInt32)gHn) ? &gHs[i] : NULL;
         if (nw == kHeatOver)
-            Lg("%s  heat: sensor %lu (%s) read %ld C: state %lu -> above its top band (%d C); Tiger then leaves the "
-               "Mac's thermal state as it was", t, (unsigned long)(h ? h->id : i), h ? h->where : "?",
-               (long)(SInt32)e->c, (unsigned long)old, hi);
+            Lg("%s  heat: sensor %lu (%s) read %ld C: state %lu -> outside every band; the Mac's thermal state then "
+               "stays as it was", t, (unsigned long)(h ? h->id : i), h ? h->where : "?", (long)(SInt32)e->c,
+               (unsigned long)old);
         else
             Lg("%s  heat: sensor %lu (%s) read %ld C: state %lu -> %lu (it holds while %d < t < %d)", t,
                (unsigned long)(h ? h->id : i), h ? h->where : "?", (long)(SInt32)e->c, (unsigned long)old,
@@ -733,7 +785,10 @@ static Boolean EvLine(const CsEvent *e)
         }
         EvStamp(e, st, sizeof st);
         PackedTemps(e->c, tl, sizeof tl);
-        if (e->a)
+        if (!(gCaps & kCsCapSwitch))                        /* 1.2: say so: a ROM without the speed call, QEMU */
+            Lg("--- %s (%s): the heat brake %s (the Mac's thermal state %lu): %s; a reading only: this Mac's speed is not "
+               "switched", st, t, e->a ? "ON" : "OFF", (unsigned long)e->b, tl);
+        else if (e->a)
             Lg("--- %s (%s): the heat brake ON (the Mac's thermal state %lu): %s; the processor runs at half speed in "
                "Full and Automatic until every sensor is back in its first band%s", st, t, (unsigned long)e->b, tl,
                gMode == kCsModeHalf ? " (Half is already half speed)" : "");
@@ -742,17 +797,19 @@ static Boolean EvLine(const CsEvent *e)
         return true;
     }
     case kEvHeatFail: {
-        UInt32 i = e->a, seq = ((UInt32)e->a << 24) | (e->c & 0xFFFFFFUL);
+        UInt32 i = e->a & 0xFFUL, seq = (i << 24) | (e->c & 0xFFFFFFUL);
         const HeatSensor *h = (i < (UInt32)gHn) ? &gHs[i] : NULL;
         SInt32 res = (SInt32)e->b;
         if (res == KWR_ACK)
-            Lg("%s  heat: !! sensor %lu (%s, register 0x%02X) read 0x80, no reading (a remote diode open or shorted): "
-               "%lu so far; its state stays", t, (unsigned long)(h ? h->id : i), h ? h->where : "?",
+            Lg("%s  heat: !! sensor %lu (%s, register 0x%02X) gave no reading (its fault byte: a remote diode open or "
+               "shorted): %lu so far; its state stays", t, (unsigned long)(h ? h->id : i), h ? h->where : "?",
                (unsigned)(h ? h->reg : 0), (unsigned long)e->c);
         else {
             KWRes r;
-            Lg("%s  heat: !! sensor %lu (%s, register 0x%02X): the read failed (%s), %lu so far; its state stays:", t,
-               (unsigned long)(h ? h->id : i), h ? h->where : "?", (unsigned)(h ? h->reg : 0), KwResName((int)res),
+            Lg("%s  heat: !! sensor %lu (%s, register 0x%02X): the read%s failed (%s), %lu so far; its state stays:", t,
+               (unsigned long)(h ? h->id : i), h ? h->where : "?", (unsigned)(h ? h->reg : 0),
+               (e->a & kHeatFailId) ? " of the chip's device ID (register 0x3D)"
+               : (e->a & kHeatFailFmt) ? " of the chip's number format (register 0x7C)" : "", KwResName((int)res),
                (unsigned long)e->c);
             /* the pass writes the trace, then its number: a copy is whole if the number is the same after it (Eieio's
              * memory clobber keeps the compiler from moving the copy out from between the two looks) */
@@ -772,8 +829,8 @@ static Boolean EvLine(const CsEvent *e)
         else Lg("%s  heat: the sensors answer again: a pass every 5 s", t);
         return true;
     case kEvHeatWake:
-        Lg("%s  heat: the first pass after the wake put every sensor and the Mac back in state 0 (the Mac's was %u), as "
-           "Tiger's restoreThermalState does: the brake is off until a reading says otherwise", t, (unsigned)e->a);
+        Lg("%s  heat: the first pass after the wake put every sensor and the Mac back in state 0 (the Mac's was %u): "
+           "the brake is off until a reading says otherwise", t, (unsigned)e->a);
         return true;
     case kEvHeatQErr:
         Lg("%s  !! the heat pass could not be queued: QueueSecondaryInterruptHandler %ld, called at %s (%lu so far); the "
@@ -782,6 +839,21 @@ static Boolean EvLine(const CsEvent *e)
     case kEvHeatStale:
         Lg("%s  !! a queued heat pass did not run within 5 s: given up and queued again (%lu so far)", t,
            (unsigned long)e->b);
+        return true;
+    /* 1.2 */
+    case kEvHeatBusy:
+        Lg("%s  heat: the pass came in the middle of another program's transfer on the chip's controller, and left it "
+           "alone: the sensors wait for the next pass (%lu so far)", t, (unsigned long)e->b);
+        return true;
+    case kEvHeatFormat:
+        Lg("%s  heat: the chip's register 0x7C reads 0x%02lX, was 0x%02lX: its readings are %s %s, and are taken as that",
+           t, (unsigned long)e->b, (unsigned long)e->c, ((e->b ^ e->c) & 0x01) ? "now" : "still", FormatText(e->a != 0));
+        return true;
+    case kEvHeatChip:
+        if (e->a) Lg("%s  heat: the chip's device ID reads 0x%02lX now (%s), was 0x%02lX", t, (unsigned long)e->b,
+                     ChipName((UInt8)e->b), (unsigned long)e->c);
+        else Lg("%s  heat: the chip answers now: its device ID is 0x%02lX (%s)", t, (unsigned long)e->b,
+                ChipName((UInt8)e->b));
         return true;
     default:
         Lg("%s  (event %u: %u 0x%08lX 0x%08lX)", t, (unsigned)e->kind, (unsigned)e->a, (unsigned long)e->b,
@@ -940,7 +1012,7 @@ static void HeatPublish(void)        /* ANY LEVEL, memory only (the pass, the br
     gSh->heat = gHeatBits;
 }
 
-/* "51 / 53 / 57 C", the sensors in sensor-id order ("-" for no reading). */
+/* "51 / 53 / 57 C", the sensors in kHeatReg's order: the chip's own, remote 1, remote 2 ("-" for no reading). */
 static void HeatTemps(char *b, int max, Boolean highest)
 {
     int i, o = 0, w;
@@ -955,50 +1027,126 @@ static void HeatTemps(char *b, int max, Boolean highest)
     if (o < max) snprintf(b + o, (size_t)(max - o), " C");
 }
 
-/* One sensor's register, by the KeyWest. KWR_ACK with *t set, or the transfer's KWR_* with *t = kHeatNoRead.
- * SECONDARY INTERRUPT LEVEL (the pass), and INIT time (HeatFind): see EXECUTION LEVELS. */
+/* The chip and its controller, the only two things a CS_QTEST build has other code for. SECONDARY INTERRUPT LEVEL (the
+ * pass), and INIT time (HeatFind): see EXECUTION LEVELS.
+ * AdtRd: one register of the chip. KWR_ACK with *b set, or the transfer's KWR_* with *b as it was.
+ * HeatBusBusy: is a transfer under way on the controller? It is then another program's, which the pass interrupted. */
 #ifndef CS_QTEST
-static int HeatRead(int i, SInt32 *t, KWRes *r)
+static int AdtRd(UInt8 reg, UInt8 *b, KWRes *r)
 {
-    UInt8 b = 0x80;
-    int res = KwXfer(&gKw, gKwChan, gKwRate, KW_XM_COMBINED, gAdt7, 1, gHs[i].reg, &b, 1, r);
-    *t = (res == KWR_ACK) ? (SInt32)(SInt8)b : kHeatNoRead;    /* two's complement, 1 C a bit; 0x80 = no reading */
-    return res;
+    return KwXfer(&gKw, gKwChan, gKwRate, KW_XM_COMBINED, gAdt7, 1, reg, b, 1, r);
 }
+static int HeatBusBusy(void) { return (KwRd(&gKw, KW_STATUS) & KW_ST_BUSY) != 0; }
 #else
-/* QEMU only (CS_QTEST): no ADT7460 there, so a stand-in. The "transfer" spins 0.5 ms on the timebase, about a KeyWest
- * read's time, so the pass holds secondary interrupt level about as long as on the AlBook. The readings follow
- * Automatic's average load (tenths of a percent): sensor 0 reads 66 + load/50, so 69 C at an idle Finder's 15% and
- * 86 C at 100%, which puts it over Tiger's 76 while the Mac is busy and back under 74 once it is idle; sensors 1 and
- * 2 read 55 and 60 + load/100, never near their limits. */
-static int HeatRead(int i, SInt32 *t, KWRes *r)
+/* QEMU only (CS_QTEST): no such chip there, so a stand-in for the model CS_QTEST_MODEL (54: PowerBook5,4). A "transfer"
+ * spins 0.5 ms on the timebase, about a KeyWest read's time, so the pass holds secondary interrupt level about as long
+ * as on the AlBook. The readings follow Automatic's average load (tenths of a percent): the first register's (0x26, the
+ * chip's own) is that sensor's limit less 10, plus load / 50, so on the PowerBook5,4 69 C at an idle Finder's 15% and
+ * 86 C at 100%: over its 76 while the Mac is busy and back under 74 once it is idle. The other two stay far below: their
+ * limits less 20, plus load / 100. An ADT7467's number format changes every 10 passes: its bytes jump by 64, and the
+ * readings in the log must not. The controller is "in use" at the 4th and 5th pass, both to be given up, and from the
+ * 10th to the 13th, of which the 13th goes ahead (HeatYield). As a PowerBook5,5 and 5,6 the chip does not tell its device
+ * ID at start-up, nor to the first two passes: the third must read the sensors (HeatFormat). As a 5,7 it answers the first
+ * question with a wrong byte, 0xFF, and the next question must put that right (HeatIdOpen). On the 5,6 and the 5,7 the
+ * first ten passes are the Offset 64 ones: a chip taken for another would show 64 C too much from the first reading. */
+#ifndef CS_QTEST_MODEL
+#define CS_QTEST_MODEL 54
+#endif
+#define kQtAdt7467  (CS_QTEST_MODEL == 56 || CS_QTEST_MODEL == 57 || CS_QTEST_MODEL == 65 || CS_QTEST_MODEL == 67 \
+                     || CS_QTEST_MODEL == 68)
+#define kQtLate     (CS_QTEST_MODEL == 55 || CS_QTEST_MODEL == 56)
+#define kQtWrongId  (CS_QTEST_MODEL == 57)
+#define kQtOffFirst (CS_QTEST_MODEL == 56 || CS_QTEST_MODEL == 57)
+static int AdtRd(UInt8 reg, UInt8 *b, KWRes *r)
 {
+    static UInt32 idReads;
     UInt32 h, t0, t1, l = gSh ? gSh->avgLoad : 0;
+    Boolean off64 = kQtAdt7467 && ((gHeatPasses / 10) & 1) != (kQtOffFirst ? 1 : 0);
+    int k;
     memset(r, 0, sizeof *r);
     NKReadTB(&h, &t0);
     do NKReadTB(&h, &t1); while (t1 - t0 < gTbMs / 2);
     if (l > 1000) l = 1000;
-    *t = (i == 0) ? (SInt32)(66 + l / 50) : (i == 1) ? (SInt32)(55 + l / 100) : (SInt32)(60 + l / 100);
+    if (reg == kAdtId && kQtLate && gHeatPasses < 3) { r->result = KWR_ADDR_NAK; return KWR_ADDR_NAK; }
+    if (reg == kAdtId) *b = kQtWrongId && idReads++ == 0 ? 0xFF : kQtAdt7467 ? kChipADT7467 : kChipADT7460;
+    else if (reg == kAdtCompany) *b = 0x41;
+    else if (reg == kAdtConfig5) *b = off64 ? 0x00 : 0x01;
+    else {
+        for (k = 0; k < kHeatRegs && kHeatReg[k] != reg; k++) ;
+        if (k == kHeatRegs) { r->result = KWR_ADDR_NAK; return KWR_ADDR_NAK; }    /* no such register: a mistake */
+        *b = (UInt8)(gHeatTab[k][0].hi - (k ? 20 : 10) + (SInt32)(l / (k ? 100 : 50)) + (off64 ? 64 : 0));
+    }
     r->result = KWR_ACK;
     return KWR_ACK;
 }
+static int HeatBusBusy(void)
+{
+    UInt32 p = gHeatPasses;
+    return p == 4 || p == 5 || (p >= 10 && p <= 13);
+}
 #endif
 
-/* A sensor's new reading into its state, Tiger's way; a change is recorded in gRh for the log. SECONDARY INTERRUPT
- * LEVEL (and INIT time): no log line here. */
+/* Must the chip be asked for its device ID? Until it has told one (1.2: up to 1.1 one failed read at start-up cost the
+ * brake until a restart), and for as long as what it told is neither chip's: such a byte may come from a bad transfer,
+ * and believed for good it would have an ADT7467's Offset 64 readings taken 64 C too high until the next restart. */
+static Boolean HeatIdOpen(void)
+{
+    return !gHeatChipSeen || (gHeatChip != kChipADT7460 && gHeatChip != kChipADT7467);
+}
+
+/* What the bytes of a pass's readings mean (cpuspeed_heat.h, HeatDecode), read before them: an ADT7467 has two number
+ * formats, and a change is recorded in gRh. Every other chip has one, and nothing is read. The device ID comes first,
+ * while it is open. KWR_ACK, or the failed transfer's KWR_*. SECONDARY INTERRUPT LEVEL, and INIT time. */
+static int HeatFormat(KWRes *r)
+{
+    UInt8 b = 0;
+    int i, res;
+    if (HeatIdOpen()) {
+        res = AdtRd(kAdtId, &b, r);
+        if (res != KWR_ACK) return res;
+        if (!gHeatChipSeen || b != gHeatChip) {
+            RingPut(&gRh, kEvHeatChip, (UInt16)(gHeatChipSeen ? 1 : 0), b, gHeatChip);
+            for (i = 0; i < gHn; i++) gHs[i].tMax = kHeatNoRead;   /* what was read as another chip's does not count */
+        }
+        gHeatChip = b;
+        gHeatChipSeen = true;
+    }
+    if (gHeatChip != kChipADT7467) return KWR_ACK;
+    res = AdtRd(kAdtConfig5, &b, r);
+    if (res != KWR_ACK) return res;
+    if (gHeatFmtSeen && b != gHeatFmt) RingPut(&gRh, kEvHeatFormat, (UInt16)((b & 0x01) ? 0 : 1), b, gHeatFmt);
+    gHeatFmt = b;
+    gHeatFmtSeen = true;
+    gHeatOff64 = (b & 0x01) == 0;
+    return KWR_ACK;
+}
+
+/* One sensor. fmt is this pass's HeatFormat: with that read failed, no byte can be believed, so none is read, and the
+ * failure is this sensor's (its trace is still in *r). KWR_ACK with *t set (kHeatNoRead: the chip's fault byte), or the
+ * transfer's KWR_* with *t = kHeatNoRead. SECONDARY INTERRUPT LEVEL, and INIT time. */
+static int HeatRead(int i, int fmt, SInt32 *t, KWRes *r)
+{
+    UInt8 b = 0;
+    int res = (fmt == KWR_ACK) ? AdtRd(gHs[i].reg, &b, r) : fmt;
+    *t = (res == KWR_ACK) ? HeatDecode(b, gHeatOff64) : kHeatNoRead;
+    return res;
+}
+
+/* A sensor's new reading into its state (cpuspeed_heat.h, HeatStep); a change is recorded in gRh for the log. SECONDARY
+ * INTERRUPT LEVEL (and INIT time): no log line here. */
 static void HeatTake(int i)
 {
     UInt32 old = gHs[i].state, nw = HeatStep(gHs[i].band, old, gHs[i].t);
     const HeatBand *bd;
     if (nw == old) return;
     gHs[i].state = nw;
-    bd = &gHs[i].band[nw == kHeatOver ? kHeatStates - 1 : nw];   /* above the top band: the top band, its hi named */
+    bd = &gHs[i].band[nw == kHeatOver ? 0 : nw];            /* outside every band: the log names none */
     RingPut(&gRh, kEvHeatState, (UInt16)(((UInt32)i << 8) | nw),
             old | ((UInt32)(UInt8)bd->lo << 8) | ((UInt32)(UInt8)bd->hi << 16), (UInt32)gHs[i].t);
 }
 
-/* Tiger's thermal state of the Mac from the sensors', and the brake from it; a change is recorded in gRh. Returns 1 if
- * the brake changed (the ticks act on gHeatBrake within 100 ms). SECONDARY INTERRUPT LEVEL (and INIT time). */
+/* The Mac's thermal state from the sensors' (HeatPlatform), and the brake from it; a change is recorded in gRh. Returns 1
+ * if the brake changed (the ticks act on gHeatBrake within 100 ms). SECONDARY INTERRUPT LEVEL (and INIT time). */
 static int HeatDecide(void)
 {
     UInt32 st[kHeatMax], plat, old = gHeatPlat;
@@ -1024,7 +1172,7 @@ static int HeatDecide(void)
 static void HeatScan(void)
 {
     UInt32 now = gTick, wakes = gHeatWakes;
-    int i, ok = 0, res;
+    int i, ok = 0, res, fmt;
     Boolean dead = false;
     KWRes r;
 
@@ -1036,18 +1184,24 @@ static void HeatScan(void)
     } else RingPut(&gRh, kEvHeatPass1, 0, now, gSihLevel);
     gHeatPassTick = now;
     gHeatBits |= kCsHeatRead;
-    if (wakes != gHeatWakesSeen) {                          /* Tiger's restoreThermalState */
+    if (wakes != gHeatWakesSeen) {                          /* Mac OS X's restoreThermalState */
         gHeatWakesSeen = wakes;
         for (i = 0; i < gHn; i++) gHs[i].state = 0;
         if (gHeatPlat) RingPut(&gRh, kEvHeatWake, (UInt16)gHeatPlat, 0, 0);
         gHeatPlat = 0;
     }
     if (gHn == 0 || ((gHeatBits & kCsHeatBusDown) && (gHeatPasses % 12) != 0)) { HeatPublish(); return; }
+    if (HeatYield(HeatBusBusy(), &gHeatBusyRun)) {          /* 1.2: another program's transfer: leave it alone */
+        if (++gHeatBusy % 100 == 1) RingPut(&gRh, kEvHeatBusy, 0, gHeatBusy, 0);    /* the 1st, the 101st ... */
+        HeatPublish();
+        return;
+    }
 
+    fmt = HeatFormat(&r);                                   /* 1.2: an ADT7467: what its bytes mean in this pass */
     for (i = 0; i < gHn; i++) {
         SInt32 t;
         if (dead) { gHs[i].t = kHeatNoRead; continue; }     /* the bus timed out: the rest wait for the next pass */
-        res = HeatRead(i, &t, &r);
+        res = HeatRead(i, fmt, &t, &r);
         gHs[i].t = t;
         if (t != kHeatNoRead) {
             ok++;
@@ -1062,7 +1216,8 @@ static void HeatScan(void)
                 Eieio();
                 gHeatFailSeq = ((UInt32)i << 24) | (gHs[i].fails & 0xFFFFFFUL);
             }
-            RingPut(&gRh, kEvHeatFail, (UInt16)i, (UInt32)res, gHs[i].fails);
+            RingPut(&gRh, kEvHeatFail, (UInt16)(i | (fmt == KWR_ACK ? 0 : HeatIdOpen() ? kHeatFailId : kHeatFailFmt)),
+                    (UInt32)res, gHs[i].fails);
         }
         if (res == KWR_TIMEOUT || res == KWR_BUSY) dead = true;
     }
@@ -1163,10 +1318,10 @@ static OSStatus HeatTestSih(void *p1, void *p2)
     int i, n = 0, *out = (int *)p2;
     if (p1 != NULL) {
         for (i = 0; i < gHn; i++) if (gHs[i].t == kHeatNoRead) { *out = -1; return noErr; }
-        for (i = 0; i < gHn; i++) n += HeatTestBands(gHs[i].band, kHeatPB54[gHs[i].id], gHs[i].t);
+        for (i = 0; i < gHn; i++) n += HeatTestBands(gHs[i].band, gHeatTab[gHs[i].id], gHs[i].t);
         gHeatBits |= kCsHeatTest;
     } else {
-        for (i = 0; i < gHn; i++) memcpy(gHs[i].band, kHeatPB54[gHs[i].id], sizeof gHs[i].band);
+        for (i = 0; i < gHn; i++) memcpy(gHs[i].band, gHeatTab[gHs[i].id], sizeof gHs[i].band);
         gHeatBits &= ~(UInt32)kCsHeatTest;
     }
     HeatPublish();
@@ -1174,14 +1329,27 @@ static OSStatus HeatTestSih(void *p1, void *p2)
     return noErr;
 }
 
+/* "76/74, 75/73, 82/80": the on and off limits of the sensors read, this Mac's own or those in force. TASK LEVEL. */
+static void HeatLimits(char *b, int max, Boolean own)
+{
+    int i, o = 0, w;
+    b[0] = 0;
+    for (i = 0; i < gHn && o < max; i++) {
+        const HeatBand *bd = own ? gHeatTab[gHs[i].id] : gHs[i].band;
+        w = snprintf(b + o, (size_t)(max - o), "%s%d/%d", i ? ", " : "", bd[0].hi, bd[1].lo);
+        if (w < 0) break;
+        o += w;
+    }
+}
+
 /* The run-48 brake test (development builds; the panel's Test menu): on, the bands of every sensor with a reading
- * move to 5 C (on) and 3 C (off) above that reading, until a restart; off, Tiger's again. The states are left for
- * the next pass to judge, as Tiger re-arms a sensor's thresholds and waits for it to report. TASK LEVEL: the bands
- * change at secondary interrupt level (HeatTestSih), the log line here. */
+ * move to 5 C (on) and 3 C (off) above that reading, until a restart; off, this Mac's own again. The states are left
+ * for the next pass to judge, as Mac OS X re-arms a sensor's thresholds and waits for it to report. TASK LEVEL: the
+ * bands change at secondary interrupt level (HeatTestSih), the log line here. */
 static long HeatTest(long on)
 {
-    char stamp[32], b[160];
-    int i, o = 0, n = 0;
+    char stamp[32], b[64], own[64];
+    int n = 0;
     OSStatus s;
     if (gHn == 0) return -1;
     s = CallSecondaryInterruptHandler2(HeatTestSih, NULL, on ? (void *)1 : NULL, &n);
@@ -1191,19 +1359,15 @@ static long HeatTest(long on)
         return -1;
     }
     if (n < 0) return -1;
-    b[0] = 0;
-    for (i = 0; i < gHn && o < (int)sizeof b; i++) {
-        int w = snprintf(b + o, sizeof b - (size_t)o, "%s%d/%d", i ? ", " : "", gHs[i].band[0].hi, gHs[i].band[1].lo);
-        if (w < 0) break;
-        o += w;
-    }
+    HeatLimits(b, sizeof b, false);
+    HeatLimits(own, sizeof own, true);
     LgStamp(stamp, sizeof stamp);
     if (on) {
         char tl[48];
         HeatTemps(tl, sizeof tl, false);
         Lg("--- %s: the brake TEST: on/off limits %s C (%d of %d lowered: 5 and 3 C above the readings %s), until a "
-           "restart; Tiger's are 76/74, 75/73, 82/80", stamp, b, n, gHn, tl);
-    } else Lg("--- %s: the brake test ended: Tiger's limits %s C again", stamp, b);
+           "restart; this Mac's own are %s", stamp, b, n, gHn, tl, own);
+    } else Lg("--- %s: the brake test ended: this Mac's own limits %s C again", stamp, b);
     LogFlush();
     return noErr;
 }
@@ -1223,7 +1387,7 @@ static void StateLine(const char *head)
        (unsigned long)gSampleOdd, (unsigned long)gNmPosts, (unsigned long)gNmErr, (unsigned long)gOtherMsgs,
        (unsigned long)gOtherLast, gOtherMsgs ? SleepMsgText(gOtherLast) : "none");
     if (gHn) {
-        char tl[48], tm[48];
+        char tl[48], tm[48], ct[96];
         HeatTemps(tl, sizeof tl, false);
         HeatTemps(tm, sizeof tm, true);
         Lg("%s heat: %s (the highest since start-up %s); the brake %s, thermal state %lu%s, on %lu times; %lu sensor "
@@ -1234,6 +1398,8 @@ static void StateLine(const char *head)
            (unsigned long)(gHeatGapMax % 10), (unsigned long)gHeatGapsLong, (unsigned long)gHeatFails,
            QueuedText(lv, sizeof lv), (unsigned long)gHeatQErrs, (long)(SInt32)gHeatQErrLast,
            (unsigned long)gHsc.stale);
+        Lg("%s the sensors' chip: %s; %lu passes left it alone, another program's transfer being under way", head,
+           ChipText(ct, sizeof ct), (unsigned long)gHeatBusy);
     } else Lg("%s heat: no brake on this Mac", head);
     Lg("%s the log's time, OS 9's accRun: %lu calls, the longest gap %lu.%lu s, %lu gaps of 15 s or more; the 100 ms "
        "tick has run at %s", head, (unsigned long)gRunPasses, (unsigned long)(gRunGapMax / 10),
@@ -1487,100 +1653,36 @@ static void FindIdle(void)
     } else Lg("  !! no idle task found: no load figures, so no graph, and Automatic runs at full speed");
 }
 
-/* The heat brake's sensors, from the Name Registry: the ADT746x node and its KeyWest controller (CPU Temp 1.9's
- * find_tree_adt and keywest_props), then its "temperature" children, each with its sensor-id, register and location
- * (SensorProbe's log of this Mac, 2026-12-08: remote1-temp 0x25 id 0, local-temp 0x26 id 1, remote2-temp 0x27 id 2).
- * Children by kRegIterChildren once, then kRegIterContinue (passing kRegIterChildren each time returns only the first
- * child: CPUTempProbe v6's bug). Then the chip's ID, and a first reading of each. TASK LEVEL (INIT time: no other
- * user of the bus is running yet). Needs gSh (HeatPublish). */
-#ifndef CS_QTEST
-/* 1.1: on a Mac with no table in this build, the temperature chip's sensors as the device tree numbers them, for
- * the record: a heat brake for that Mac needs Mac OS X's limits matched to the right sensors, and Mac OS X matches
- * by sensor-id, which only the tree gives (Apple's own comments in its tables name the PowerBook5,4's sensors
- * wrongly: this Mac's sensor-id 0 is remote 1, "CPU/INTREPID BOTTOMSIDE", where the comment says "HDD"). The
- * same Name Registry reads as HeatFindChip's steps 1 and 3, and nothing else: no transfer, no sensor kept (gHn
- * stays 0), so no brake. On a PowerBook6,7 each line adds Mac OS X's limit for its sensor-id, from
- * AppleMacRISC2PE-187.0.5's Portable_PlatformMonitor.cpp (limits_Q72B, "PowerBook6,7 values ( Q72B / Q73B )",
- * read 2026-12-23): half speed at the limit and above, full again at the limit less the hysteresis. TASK LEVEL
- * (INIT time). */
-static void HeatListOnly(const char *model)
-{
-    static const UInt8 kQ72BLimit[4] = { 63, 83, 92, 73 };     /* by sensor-id 0-3; 3 is the battery, via-pmu's */
-    static const UInt8 kQ72BHyst[4]  = { 1, 1, 1, 5 };
-    RegEntryIter it;
-    RegEntryID node, adt, child;
-    Boolean done = false, first = true, found = false, ib = !strcmp(model, "PowerBook6,7");
-    char compat[256], name[64], path[200], dt[32], where[64];
-    UInt32 reg = 0, sid, creg;
-    int n = 0;
+/* The heat brake's sensors, at start-up: the limits for this model (HeatTableFor); from the Name Registry the chip's
+ * node and its KeyWest controller (CPU Temp 1.9's find_tree_adt and keywest_props) and the node's lists of its sensors,
+ * which pair the chip's registers with Mac OS X's sensor numbers (cpuspeed_heat.h, WHICH REGISTER IS WHICH SENSOR); the
+ * chip's ID and number format; and a first reading of each. TASK LEVEL (INIT time: no other user of the bus is running
+ * yet). Needs gSh (HeatPublish). */
+typedef struct HeatLists {                                  /* the chip node's lists, as the tree has them */
+    UInt32 vers;                                            /* "hwsensor-params-version"; 0: none */
+    UInt32 ids[16];                                         /* "hwsensor-id" */
+    int    nid;                                             /* the numbers in it; 0: no such property */
+    char   type[256], where[256];                           /* "hwsensor-type", "hwsensor-location": strings, each ended
+                                                               by a 0 byte */
+    long   ntype, nwhere;                                   /* their bytes; 0: no such property */
+} HeatLists;
 
-    if (RegistryEntryIterateCreate(&it) != noErr) { Lg("  the sensors: the Name Registry refused an iterator"); return; }
-    for (;;) {
-        OSStatus err = RegistryEntryIterate(&it, first ? kRegIterDescendants : kRegIterContinue, &node, &done);
-        first = false;
-        if (err != noErr || done) break;
-        PropStr(&node, "compatible", compat, (long)sizeof compat);
-        if (strstr(compat, "adt7460") || strstr(compat, "adt7467")) { (void)RegistryEntryIDCopy(&node, &adt); found = true; }
-        (void)RegistryEntryIDDispose(&node);
-        if (found) break;
-    }
-    RegistryEntryIterateDispose(&it);
-    if (!found) { Lg("  the sensors: no adt7460 or adt7467 node in the Name Registry"); return; }
-    EntryPath(&adt, path, (int)sizeof path);
-    if (!PropU32(&adt, "reg", &reg)) reg = 0;
-    Lg("  the sensors, listed only (no reading is made here; the CPU Temperature Monitor reads registers 0x25 and "
-       "0x26): %s (\"%s\"), reg 0x%lX", path, strstr(compat, "adt7467") ? "adt7467" : "adt7460", (unsigned long)reg);
-    if (RegistryEntryIterateCreate(&it) == noErr) {
-        if (RegistryEntryIterateSet(&it, &adt) == noErr) {
-            first = true; done = false;
-            for (;;) {
-                OSStatus err = RegistryEntryIterate(&it, first ? kRegIterChildren : kRegIterContinue, &child, &done);
-                first = false;
-                if (err != noErr || done) break;
-                PropStr(&child, "device_type", dt, (long)sizeof dt);
-                PropStr(&child, "location", where, (long)sizeof where);
-                PropStr(&child, "name", name, (long)sizeof name);
-                if (!PropU32(&child, "sensor-id", &sid)) sid = 0xFFFFFFFFUL;
-                if (!PropU32(&child, "reg", &creg)) creg = 0;
-                if (ib && sid < 4)
-                    Lg("    %s: device_type \"%s\", sensor-id %lu, \"%s\", register 0x%02lX: Mac OS X on this model "
-                       "runs half speed from %u C, full again at %u C (not applied by this build)", name, dt,
-                       (unsigned long)sid, where, (unsigned long)creg, (unsigned)kQ72BLimit[sid],
-                       (unsigned)(kQ72BLimit[sid] - kQ72BHyst[sid]));
-                else
-                    Lg("    %s: device_type \"%s\", sensor-id %s%lu, \"%s\", register 0x%02lX", name, dt,
-                       sid == 0xFFFFFFFFUL ? "(none) " : "", (unsigned long)(sid == 0xFFFFFFFFUL ? 0 : sid), where,
-                       (unsigned long)creg);
-                n++;
-                (void)RegistryEntryIDDispose(&child);
-            }
-        }
-        RegistryEntryIterateDispose(&it);
-    }
-    (void)RegistryEntryIDDispose(&adt);
-    Lg("    (%d children)", n);
+/* Steps 1 and 2: the chip's node, its lists, and its controller. False, with the reason in the log: no brake. */
+#ifndef CS_QTEST
+static long PropList(const RegEntryID *e, const char *name, void *buf, long cap)   /* its bytes; 0: none, or over cap */
+{
+    long n = PropRead(e, name, buf, cap);
+    return (n > 0 && n <= cap) ? n : 0;
 }
 
-/* HeatFind's steps 1-4: the chip, its controller, its sensors, its ID. True if the brake has sensors to read. TASK
- * LEVEL (INIT time). */
-static Boolean HeatFindChip(const char *model)
+static Boolean HeatFindBus(HeatLists *l)
 {
     RegEntryIter it;
-    RegEntryID node, adt, p1, ctl, child;
+    RegEntryID node, adt, p1, ctl;
     Boolean done = false, first = true, found = false, haveCtl = false;
-    char compat[256], name[64], path[200], dt[32], where[64];
-    UInt32 reg = 0, bus = 0, aa = 0, step = 0x10, rate = 0, sid, creg;
-    UInt8 idb = 0, co = 0;
-    int shift, r1, r2;
-    KWRes r;
-
-    if (strcmp(model, "PowerBook5,4") != 0) {
-        Lg("  the heat brake: none here: Tiger's limits in this build are the PowerBook5,4's, and this is %s",
-           model[0] ? model : "a Mac with no model property");
-        HeatListOnly(model);
-        return false;
-    }
-    gHeatBits |= kCsHeatTable;
+    char compat[256], name[64], path[200];
+    UInt32 reg = 0, bus = 0, aa = 0, step = 0x10, rate = 0;
+    int shift;
 
     /* 1. the ADT746x */
     if (RegistryEntryIterateCreate(&it) != noErr) { Lg("  !! the heat brake: the Name Registry refused an iterator: no brake"); return false; }
@@ -1594,7 +1696,11 @@ static Boolean HeatFindChip(const char *model)
         if (found) break;
     }
     RegistryEntryIterateDispose(&it);
-    if (!found) { Lg("  the heat brake: no adt7460 node in the Name Registry: no brake"); return false; }
+    if (!found) { Lg("  !! the heat brake: no adt7460 or adt7467 node in the Name Registry: no brake"); return false; }
+    if (!PropU32(&adt, "hwsensor-params-version", &l->vers)) l->vers = 0;
+    l->nid = (int)(PropList(&adt, "hwsensor-id", l->ids, (long)sizeof l->ids) / 4);
+    l->ntype = PropList(&adt, "hwsensor-type", l->type, (long)sizeof l->type);
+    l->nwhere = PropList(&adt, "hwsensor-location", l->where, (long)sizeof l->where);
     EntryPath(&adt, path, (int)sizeof path);
     if (!PropU32(&adt, "reg", &reg) || (reg & 0xFF) == 0) {
         Lg("  !! the heat brake: %s has no usable reg (0x%lX): no brake", path, (unsigned long)reg);
@@ -1616,12 +1722,13 @@ static Boolean HeatFindChip(const char *model)
             haveCtl = true;
         }
     }
-    if (!haveCtl) { Lg("  !! the heat brake: %s has no controller above it: no brake", path); (void)RegistryEntryIDDispose(&adt); return false; }
+    (void)RegistryEntryIDDispose(&adt);
+    if (!haveCtl) { Lg("  !! the heat brake: %s has no controller above it: no brake", path); return false; }
     PropStr(&ctl, "compatible", compat, (long)sizeof compat);
     if ((!strstr(compat, "keywest-i2c") && !strstr(compat, "uni-n-i2c")) || !PropU32(&ctl, "AAPL,address", &aa) || aa == 0) {
         Lg("  !! the heat brake: the controller above %s is not a mapped KeyWest (compatible \"%s\", AAPL,address "
            "0x%08lX): no brake", path, compat, (unsigned long)aa);
-        (void)RegistryEntryIDDispose(&ctl); (void)RegistryEntryIDDispose(&adt);
+        (void)RegistryEntryIDDispose(&ctl);
         return false;
     }
     if (!PropU32(&ctl, "AAPL,address-step", &step) || step == 0) step = 0x10;
@@ -1630,7 +1737,6 @@ static Boolean HeatFindChip(const char *model)
     for (shift = 0; shift < 9 && (1UL << shift) != step; shift++) ;
     if (shift >= 9) {
         Lg("  !! the heat brake: AAPL,address-step 0x%lX is not a power of two: no brake", (unsigned long)step);
-        (void)RegistryEntryIDDispose(&adt);
         return false;
     }
     gKw.base = aa; gKw.shift = shift;
@@ -1640,110 +1746,137 @@ static Boolean HeatFindChip(const char *model)
        "step 0x%lX, AAPL,i2c-rate %lu (%s)", path, strstr(compat, "uni-n") ? "uni-n-i2c" : "keywest-i2c",
        (unsigned long)reg, gKwChan, (unsigned)gAdt7, (unsigned long)aa, (unsigned long)step, (unsigned long)rate,
        KwRateName(gKwRate));
-
-    /* 3. its temperature nodes */
-    if (RegistryEntryIterateCreate(&it) == noErr) {
-        if (RegistryEntryIterateSet(&it, &adt) == noErr) {
-            first = true; done = false;
-            for (;;) {
-                OSStatus err = RegistryEntryIterate(&it, first ? kRegIterChildren : kRegIterContinue, &child, &done);
-                first = false;
-                if (err != noErr || done) break;
-                PropStr(&child, "device_type", dt, (long)sizeof dt);
-                PropStr(&child, "location", where, (long)sizeof where);
-                PropStr(&child, "name", name, (long)sizeof name);
-                if (!strcmp(dt, "temperature")) {
-                    if (!PropU32(&child, "sensor-id", &sid) || !PropU32(&child, "reg", &creg))
-                        Lg("    %s: a temperature node with no sensor-id or reg: not read", name);
-                    else if (sid >= kHeatIds || creg == 0 || creg > 0xFF || gHn >= kHeatMax)
-                        Lg("    %s: sensor-id %lu, reg 0x%lX: not read (outside Tiger's table, or more than %d)",
-                           name, (unsigned long)sid, (unsigned long)creg, kHeatMax);
-                    else {
-                        HeatSensor *h = &gHs[gHn++];
-                        h->id = sid;
-                        h->reg = (UInt8)creg;
-                        {   /* its location, cut to fit ("CPU/INTREPID BOTTOMSIDE" is the longest, 23) */
-                            const char *src = where[0] ? where : name;
-                            int k;
-                            for (k = 0; k < (int)sizeof h->where - 1 && src[k]; k++) h->where[k] = src[k];
-                            h->where[k] = 0;
-                        }
-                        memcpy(h->band, kHeatPB54[sid], sizeof h->band);
-                        h->state = 0;
-                        Lg("    %s: sensor-id %lu, \"%s\", register 0x%02lX: Tiger's brake on at %d C, off at %d C",
-                           name, (unsigned long)sid, where, (unsigned long)creg, h->band[0].hi, h->band[1].lo);
-                    }
-                }
-                (void)RegistryEntryIDDispose(&child);
-            }
-        }
-        RegistryEntryIterateDispose(&it);
-    }
-    (void)RegistryEntryIDDispose(&adt);
-    if (gHn == 0) { Lg("  !! the heat brake: no temperature node under the ADT7460: no brake"); return false; }
-
-    /* 4. the chip answers: device ID (0x3D) and company (0x3E). CPU Temp's check: 0x27 is the ADT7460, and
-     * SensorProbe read 0x27 and 0x41 (Analog Devices) on this Mac, 2026-12-08. */
-    r1 = KwXfer(&gKw, gKwChan, gKwRate, KW_XM_COMBINED, gAdt7, 1, 0x3D, &idb, 1, &r);
-    if (r1 != KWR_ACK) {
-        Lg("  !! the heat brake: the chip did not answer its device ID read: no brake:");
-        KwLog("    ", "the transfer", gKwChan, gKwRate, KW_XM_COMBINED, &r, NULL, 0);
-        gHn = 0;
-        return false;
-    }
-    r2 = KwXfer(&gKw, gKwChan, gKwRate, KW_XM_COMBINED, gAdt7, 1, 0x3E, &co, 1, &r);
-    Lg("  the chip: device ID 0x%02X (%s), company 0x%02X (%s)", (unsigned)idb,
-       idb == 0x27 ? "an ADT7460" : "not 0x27, so not an ADT7460: read anyway, as CPU Temp does", (unsigned)co,
-       r2 != KWR_ACK ? "the read failed" : (co == 0x41 ? "Analog Devices" : "not 0x41, Analog Devices' code"));
     return true;
 }
 #else
-/* QEMU's build (CS_QTEST): its Mac has no ADT7460, so three stand-in sensors with the AlBook's sensor-ids and Tiger's
- * limits for them; HeatRead's stand-in gives their readings. NEVER FOR A MAC. */
-static Boolean HeatFindChip(const char *model)
+/* QEMU's build (CS_QTEST): its Mac has no such chip, so the stand-in's lists: the AlBook's own (SensorProbe's log,
+ * 2026-12-08), with other locations, by which such a build is known. NEVER FOR A MAC. */
+static Boolean HeatFindBus(HeatLists *l)
 {
-    static const UInt8 kReg[3] = { 0x25, 0x26, 0x27 };
-    static const char *const kWhere[3] = { "STAND-IN CPU", "STAND-IN LOCAL", "STAND-IN PWR" };
-    int i, k;
+    static const UInt32 kIds[6] = { 0, 1, 2, 0x10, 0x20, 0x21 };
+    static const char kType[] = "temperature\0temperature\0temperature\0voltage\0fanspeed\0fanspeed";
+    static const char kWhere[] = "STAND-IN LOCAL\0STAND-IN CPU\0STAND-IN PWR\0STAND-IN CORE\0STAND-IN FAN\0STAND-IN FAN";
+    _Static_assert(sizeof kIds <= sizeof l->ids && sizeof kType <= sizeof l->type && sizeof kWhere <= sizeof l->where,
+                   "the stand-in's lists do not fit");
     (void)gKw; (void)gAdt7;                                 /* no KeyWest here: the stand-in reads make no transfer */
-    gHeatBits |= kCsHeatTable;
-    Lg("  the heat brake: CS_QTEST, QEMU's build, NEVER FOR A MAC: %s has no ADT7460, so three stand-in sensors read "
-       "the load: sensor 0 66 C + Automatic's average / 50 (69 C at 15%%, 86 C at 100%%), sensors 1 and 2 55 and 60 C + "
-       "the average / 100; each read spins 0.5 ms", model[0] ? model : "this Mac");
-    for (i = 0; i < 3; i++) {
-        HeatSensor *h = &gHs[gHn++];
-        h->id = (UInt32)i;
-        h->reg = kReg[i];
-        for (k = 0; k < (int)sizeof h->where - 1 && kWhere[i][k]; k++) h->where[k] = kWhere[i][k];
-        h->where[k] = 0;
-        memcpy(h->band, kHeatPB54[i], sizeof h->band);
-        h->state = 0;
-        Lg("    stand-in %d: sensor-id %d, \"%s\": Tiger's brake on at %d C, off at %d C", i, i, h->where,
-           h->band[0].hi, h->band[1].lo);
-    }
+    l->vers = 1;
+    memcpy(l->ids, kIds, sizeof kIds);
+    l->nid = (int)(sizeof kIds / sizeof kIds[0]);
+    memcpy(l->type, kType, sizeof kType);
+    l->ntype = (long)sizeof kType;
+    memcpy(l->where, kWhere, sizeof kWhere);
+    l->nwhere = (long)sizeof kWhere;
     return true;
 }
 #endif
+
+/* Step 3: which sensor each register is, with its limits, into gHs. TASK LEVEL (INIT time). */
+static void HeatSensors(const HeatLists *l)
+{
+    static const char *const kWhich[kHeatRegs] = { "the chip's own", "remote 1", "remote 2" };
+    static const UInt32 kPlain[kHeatRegs] = { 0, 1, 2 };
+    Boolean lists = l->vers == 1 && l->nid > 0 && l->ntype > 0;     /* what Apple's driver for the chip asks for */
+    int k, j;
+    if (lists) Lg("  its sensors, by the node's lists, as Mac OS X pairs them (hwsensor-params-version 1, %d in hwsensor-id):",
+                  l->nid);
+    else Lg("  !! its node has no lists of its sensors as Mac OS X reads them (hwsensor-params-version %lu, %d in hwsensor-id, "
+            "%ld bytes of hwsensor-type): numbered 0, 1, 2, as in every tree seen so far:", (unsigned long)l->vers, l->nid,
+            l->ntype);
+    for (k = 0; k < kHeatRegs; k++) {
+        char type[32], where[64];
+        HeatSensor *h;
+        long id;
+        if (!lists) strcpy(type, "temperature");
+        else if (!HeatListPart(l->type, l->ntype, k, type, (int)sizeof type)) strcpy(type, "none");
+        if (!HeatListPart(l->where, l->nwhere, k, where, (int)sizeof where) || !where[0]) strcpy(where, kWhich[k]);
+        id = HeatSensorId(lists ? l->ids : kPlain, lists ? l->nid : kHeatRegs, k, type, gHeatTab);
+        if (id < 0) {
+            Lg("    register 0x%02X (%s): not read: number %ld, type \"%s\", \"%s\"", (unsigned)kHeatReg[k], kWhich[k],
+               (lists && k < l->nid) ? (long)l->ids[k] : -1L, type, where);
+            continue;
+        }
+        h = &gHs[gHn++];
+        h->id = (UInt32)id;
+        h->reg = kHeatReg[k];
+        for (j = 0; j < (int)sizeof h->where - 1 && where[j]; j++) h->where[j] = where[j];   /* cut to fit */
+        h->where[j] = 0;
+        memcpy(h->band, gHeatTab[id], sizeof h->band);
+        h->state = 0;
+        Lg("    sensor %ld, \"%s\": register 0x%02X (%s): the brake on at %d C, off at %d C", id, where, (unsigned)h->reg,
+           kWhich[k], h->band[0].hi, h->band[1].lo);
+    }
+}
+
+/* Steps 1 to 4: the limits, the chip, its controller, its sensors, its ID. True if the brake has sensors to read. TASK
+ * LEVEL (INIT time). */
+static Boolean HeatFindChip(const char *model)
+{
+    static HeatLists l;                                     /* 600 bytes: not on an INIT's stack */
+    UInt8 idb = 0, co = 0;
+    int r1, r2;
+    KWRes r;
+#ifdef CS_QTEST
+    char qm[16];
+    snprintf(qm, sizeof qm, "PowerBook%d,%d", CS_QTEST_MODEL / 10, CS_QTEST_MODEL % 10);
+    Lg("  the heat brake: CS_QTEST, QEMU's build, NEVER FOR A MAC: a stand-in for a %s's chip, whose readings follow the "
+       "load: sensor 0 its limit - 10 C + Automatic's average / 50, sensors 1 and 2 theirs - 20 C + the average / 100; "
+       "each read spins 0.5 ms", qm);
+    model = qm;
+#endif
+    gHeatTab = HeatTableFor(model);
+    if (gHeatTab == NULL) {
+        Lg("  the heat brake: none here: it has limits for the laptops whose speed can be switched, and this is %s",
+           model[0] ? model : "a Mac with no model property");
+        return false;
+    }
+    gHeatBits |= kCsHeatTable;
+    if (!HeatFindBus(&l)) return false;
+    HeatSensors(&l);
+    if (gHn == 0) { Lg("  !! the heat brake: none of the chip's registers is a sensor with a limit: no brake"); return false; }
+
+    /* 4. the chip answers: its device ID and its maker. (SensorProbe read 0x27 and 0x41 on the AlBook, 2026-12-08.) If
+     * it does not, it is asked again by every pass (HeatFormat). */
+    r1 = AdtRd(kAdtId, &idb, &r);
+    if (r1 != KWR_ACK) {
+        Lg("  !! the chip did not answer the read of its device ID: it is asked again before every pass, and no sensor is "
+           "read until it has told it:");
+        KwLog("    ", "the transfer", gKwChan, gKwRate, KW_XM_COMBINED, &r, NULL, 0);
+        return true;
+    }
+    gHeatChip = idb;
+    gHeatChipSeen = true;
+    r2 = AdtRd(kAdtCompany, &co, &r);
+    Lg("  the chip: device ID 0x%02X (%s), company 0x%02X (%s)", (unsigned)idb, ChipName(idb), (unsigned)co,
+       r2 != KWR_ACK ? "the read failed" : (co == 0x41 ? "Analog Devices" : "not 0x41, Analog Devices' code"));
+    return true;
+}
 
 /* The heat brake's sensors at start-up, and a first reading of each. TASK LEVEL (INIT time, before the tick is
  * installed: nothing else makes a transfer meanwhile; see EXECUTION LEVELS). */
 static void HeatFind(const char *model)
 {
-    int i;
+    int i, fmt;
     KWRes r;
 
     for (i = 0; i < kHeatMax; i++) gHs[i].t = gHs[i].tMax = gHs[i].tTraced = kHeatNoRead;
     if (!HeatFindChip(model)) return;
 
-    /* 5. a first reading of each: Tiger's sensors report at once if they start above state 0's band */
+    /* 5. a first reading of each: Mac OS X's sensors report at once if they start above state 0's band */
+    fmt = HeatFormat(&r);
+    if (fmt != KWR_ACK)
+        Lg("  !! the chip's %s could not be read (%s): no reading until it can",
+           HeatIdOpen() ? "device ID, register 0x3D," : "number format, register 0x7C,", KwResName(fmt));
+    else if (gHeatChip == kChipADT7467)
+        Lg("  its number format: register 0x7C reads 0x%02X: %s%s", (unsigned)gHeatFmt, FormatText(gHeatOff64),
+           gHeatOff64 ? ", the chip's own way at power-on" : ", as Open Firmware sets it");
     for (i = 0; i < gHn; i++) {
         SInt32 t;
-        int res = HeatRead(i, &t, &r);
+        int res = HeatRead(i, fmt, &t, &r);
         gHs[i].t = gHs[i].tMax = t;
         if (t == kHeatNoRead) {
             gHs[i].fails++; gHeatFails++;
             Lg("  !! sensor %lu (%s): no reading at start-up (%s)", (unsigned long)gHs[i].id, gHs[i].where,
-               res == KWR_ACK ? "0x80: a remote diode open or shorted" : KwResName(res));
+               res == KWR_ACK ? "its fault byte: a remote diode open or shorted" : KwResName(res));
         }
         HeatTake(i);
     }
@@ -1755,9 +1888,9 @@ static void HeatFind(const char *model)
         HeatTemps(tl, sizeof tl, false);
         /* the wait in microseconds; QEMU's 0.1d4 run 1 printed seconds under "ms" ("0.120 ms" for 120 ms) */
         unsigned long long us = (gKwWait * 65536ULL * 1000000ULL) / gTbHz;
-        Lg("  at start-up: %s; Tiger's thermal state %lu, the brake %s. Sensor 3 (BATTERY, under via-pmu) is not read: "
-           "OS 9 has no call for the battery's temperature. A pass every 5 s from the 100 ms tick, at secondary "
-           "interrupt level; the KeyWest's waits end after %lu.%lu ms at most (%lu x 2^16 timebase ticks)",
+        Lg("  at start-up: %s; the Mac's thermal state %lu, the brake %s. Sensor 3, the battery's, is not read: OS 9 has "
+           "no call for the battery's temperature. A pass every 5 s from the 100 ms tick, at secondary interrupt "
+           "level; the KeyWest's waits end after %lu.%lu ms at most (%lu x 2^16 timebase ticks)",
            tl, (unsigned long)gHeatPlat, gHeatBrake ? "ON" : "off", (unsigned long)(us / 1000ULL),
            (unsigned long)((us % 1000ULL) / 100ULL), (unsigned long)gKwWait);
     }
@@ -1808,7 +1941,20 @@ static void CsInstall(void)                                 /* TASK LEVEL: DoDri
         PropStr(&root, "model", model, (long)sizeof model);
         (void)RegistryEntryIDDispose(&root);
     }
-    Lg("  this Mac: %s", model[0] ? model : "(no model property)");
+    if (Gestalt(gestaltVMAttr, &have) != noErr) have = 0;   /* 1.2: with VM on, CPU Temp reads the chip at task level */
+    Lg("  this Mac: %s; virtual memory is %s", model[0] ? model : "(no model property)",
+       (have & (1L << gestaltVMPresent)) ? "on" : "off");
+    have = 0;
+    {   /* 1.2: what the ticks and the pass touch must never page out. Apple: OS 9 "automatically keeps the entire system
+         * heap in physical memory at all times" (Inside Macintosh: Memory, Virtual Memory Manager). The code is in the
+         * held image (InstallMe) and the panel's block is held (MakeParts); this copy's data is where the Code Fragment
+         * Manager put it, so say where that is. Low memory's SysZone, and the zone's first word, its end */
+        UInt32 zone = LmRead32(0x02A6UL), end = zone ? LmRead32(zone) : 0, data = (UInt32)&gTickTM;
+        Boolean in = data > zone && data < end;
+        Lg("  %sthe driver's data at 0x%08lX is %s the system heap (0x%08lX to 0x%08lX)%s", in ? "" : "!! ",
+           (unsigned long)data, in ? "in" : "NOT in", (unsigned long)zone, (unsigned long)end,
+           in ? ", which virtual memory never pages out" : "");
+    }
     if (Gestalt(kCsSelector, &have) == noErr) {
         Lg("!! Gestalt 'AbCs' is already 0x%08lX: another CPU Speed runs (two copies installed?): this one stands down",
            (unsigned long)have);
@@ -1833,7 +1979,7 @@ static void CsInstall(void)                                 /* TASK LEVEL: DoDri
         Lg("  MP call 113: present; the processor is not a 7447A (PVR 0x%08lX): the speed is not switched",
            (unsigned long)hid1);
     } else if (r == kNKDFSNoCall) {
-        Lg("  MP call 113: NOT in this ROM (-4; it came with r3s4fdgk): the speed is not switched");
+        Lg("  MP call 113: NOT in this ROM (-4; the ROMs of MacOS9-G4-Laptop-ROMs have it): the speed is not switched");
     } else Lg("  !! MP call 113: status %ld, r4 0x%08lX: the speed is not switched", r, (unsigned long)hid1);
     if ((gCaps & (kCsCap7447A | kCsCapCall)) == (kCsCap7447A | kCsCapCall)) FindGpio();
     else Lg("  the voltage select: not looked for");
@@ -1867,7 +2013,7 @@ static void CsInstall(void)                                 /* TASK LEVEL: DoDri
     gSh->hid1 = hid1;
     gSh->gpio = (gCaps & kCsCapGpio) ? (0x100UL | HwGpioRd()) : 0;
     gSh->machine = !strcmp(model, "PowerBook5,4") ? kCsMacPB54 : !strcmp(model, "PowerBook6,7") ? kCsMacPB67
-                 : kCsMacOther;                             /* 1.1: the About's words, nothing else */
+                 : kCsMacOther;                             /* 1.1's About read it; from 1.2 on nothing does */
     HeatFind(model);                                        /* the heat brake's sensors, and a first reading */
     HeatPublish();
     Publish();
@@ -1882,7 +2028,7 @@ static void CsInstall(void)                                 /* TASK LEVEL: DoDri
     /* the saved mode, now, before the desktop: Automatic is left to the ticks, which start at once */
     if (gCaps & kCsCapSwitch) {
         Lg("  start-up: %s, from %s", ModeName(gMode), gSw.clock == kCsClkFull ? "full speed" : "half speed");
-        SwVerify(&gSw, &gRt);                               /* full clock on a low select is raised at once */
+        SwVerify(&gSw, &gRt, 0);                            /* full clock on a low select is raised at once */
         /* Both record their outcome, a done switch or a fault with what was read, in gRt, and Drain logs it: */
         if (gMode == kCsModeFull && gSw.clock != kCsClkFull && !gHeatBrake) (void)SwFullNow(&gSw, &gRt);
         else if (gMode == kCsModeHalf && gSw.clock != kCsClkHalf) (void)SwStep(&gSw, &gRt, kCsClkHalf, kSrcStart, 0, 0);

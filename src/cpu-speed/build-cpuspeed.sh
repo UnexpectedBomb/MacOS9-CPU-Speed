@@ -3,7 +3,10 @@
 # from Keyboard Light's build-kbdlight.sh.
 #
 #   ./build-cpuspeed.sh          -> build/normal/CPU Speed(.bin)    (type APPC, creator AbCs)
-#   ./build-cpuspeed.sh qtest    -> build/qtest/CPU Speed(.bin)     QEMU's (CS_QTEST: stand-in sensors)  NEVER FOR A MAC
+#   ./build-cpuspeed.sh qtest [NN]
+#                                -> build/qtest/CPU Speed(.bin)     QEMU's (CS_QTEST: a stand-in for the temperature chip)
+#                                NEVER FOR A MAC. NN: the laptop whose chip and limits it plays (55, 56, 57, 64, 65, 67,
+#                                68), in build/qtest-NN; without it the PowerBook5,4's
 #   ./build-cpuspeed.sh --pack <tested CPU Speed .bin>
 #                                -> build/pack/CPU Speed(.bin)      that file's code (its 'INIT' and 'PPC ' 128 and its
 #                                data fork), byte for byte, packed again with this cpuspeed.r: nothing is compiled. For a
@@ -36,14 +39,19 @@ EXPCHK="$TOOLS/check-pef-exports.py"
 
 VARIANT="${1:-normal}"
 PACK=""
+FOLDER="$VARIANT"
 case "$VARIANT" in
-  normal) DEF="";           CFLAGS_ARG="-DCMAKE_C_FLAGS=" ;;
-  qtest)  DEF="-DCS_QTEST"; CFLAGS_ARG="-DCMAKE_C_FLAGS=-DCS_QTEST" ;;
-  --pack) PACK="${2:?usage: build-cpuspeed.sh --pack <tested CPU Speed .bin>}"; VARIANT="pack"
+  normal) DEF="" ;;
+  qtest)  MODEL="${2:-54}"
+          case "$MODEL" in 54|55|56|57|64|65|67|68) ;; *) echo "qtest: no such laptop: $MODEL"; exit 2 ;; esac
+          DEF="-DCS_QTEST -DCS_QTEST_MODEL=$MODEL"
+          [ -z "${2:-}" ] || FOLDER="qtest-$2" ;;
+  --pack) PACK="${2:?usage: build-cpuspeed.sh --pack <tested CPU Speed .bin>}"; VARIANT="pack"; FOLDER="pack"
           [ -f "$PACK" ] || { echo "FATAL: no such file: $PACK"; exit 1; } ;;
-  *) echo "usage: $0 [normal|qtest|--pack <tested CPU Speed .bin>]"; exit 2 ;;
+  *) echo "usage: $0 [normal|qtest [NN]|--pack <tested CPU Speed .bin>]"; exit 2 ;;
 esac
-BD="$HERE/build/$VARIANT"
+CFLAGS_ARG="-DCMAKE_C_FLAGS=${DEF:-}"
+BD="$HERE/build/$FOLDER"
 NAME="CPU Speed"
 mkdir -p "$BD"
 if [ -n "$PACK" ]; then     # first: the file given may be build/pack's own, which the rm below removes

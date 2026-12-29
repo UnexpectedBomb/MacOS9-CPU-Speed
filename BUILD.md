@@ -24,7 +24,8 @@ The result is `src/cpu-speed/build/normal/CPU Speed.bin`, a MacBinary file to co
 script stops at a compiler warning, at the first failure, and when the finished file's name, type, version, description or icon is not
 what it should be.
 
-`build-cpuspeed.sh qtest` makes a second variant with made-up temperatures, for the emulator QEMU. Never install that one on a Mac.
+`build-cpuspeed.sh qtest NN` makes a variant for the emulator QEMU, with made-up temperatures and the limits of the PowerBook N,N (54 is the
+PowerBook5,4). Never install that one on a Mac.
 
 ## Checks
 
@@ -39,7 +40,7 @@ script says "(not in this copy)" where it would run them.
 
 | release file | bytes | md5 |
 |---|---|---|
-| `CPUSpeed_1.1.bin` | 196,992 | `3ead1ec05111173578d6837cd32341c8` |
+| `CPUSpeed_1.2.bin` | 201,472 | `88dbc5158c03b1af7d8a89d028fa117e` |
 
 Your build has another md5. It differs in these things only:
 
@@ -60,6 +61,9 @@ Your build has another md5. It differs in these things only:
 | `src/cpu-speed/cpuspeed.r`, `cpuspeed_ver.h` | the resources, and the version |
 | `src/cpu-speed/cpuspeed_icon.r` | the Finder icon |
 | `src/cpu-speed/cpuspeed_about_icon.r`, `make-icon.py` | the About window's icon, and the script that draws it |
+| `src/cpu-speed/build-cpuspeed.sh`, `CMakeLists.txt` | the build |
+| `src/cpu-speed/cpuspeed_resident.exp` | the three names that the driver exports |
+| `src/cpu-speed/irq-audit.py` | the check of what runs at interrupt level |
 | `src/keywest/keywest_i2c.h` | reads and writes on the KeyWest I2C bus, ported from Linux |
 | `scripts/` | the build's helpers and checks |
 
@@ -69,9 +73,9 @@ The call that my ROM files add to the NanoKernel is described in `cpuspeed_nk.h`
 ## Reading the comments
 
 - **Numbered runs,** such as "run 48", are tests on my hardware. "The AlBook" is the PowerBook5,4, and "the iBook" the PowerBook6,7.
-- **"Tiger"** is Mac OS X 10.4.
-- **"r3s4fdgk"** is the ROM file for the PowerBook5,4.
-- **Keyboard Light, Sleep Trace, Sleep Assistant and AlBook Probe** are other programs of mine. Keyboard Light is the first name of
-  Keyboard Backlight Extension. Some are in [my other repositories](https://github.com/UnexpectedBomb?tab=repositories), and some were
-  only for tests.
+- **"r3s4fdgk"** is the ROM file for AlBooks, `MacOSROM_AlBook_1.0.bin`.
+- **Tests** that the comments name (`test/` and `scripts/qemu-cpuspeed-panel-test.py`) are not in this copy.
+- **Keyboard Light, Sleep Trace, Sleep Assistant, AlBook Probe, SensorProbe, R3xx CPU Probe, NECQuiet and CPU Temp** are other programs of
+  mine, and `client/app.r` is a file of another one. Keyboard Light is the first name of Keyboard Backlight Extension, and CPU Temp is
+  CPUTempCSM. Some are in [my other repositories](https://github.com/UnexpectedBomb?tab=repositories), and some were only for tests.
 - **[measured]** means seen in a log, and **[read]** seen in code.

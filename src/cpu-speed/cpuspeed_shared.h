@@ -24,7 +24,7 @@
 #define kCsLayout     2
 #define kCsGraphN     60                /* graph points kept: one a second, so the last minute */
 #define kCsLoadNone   0xFFFFU           /* a second, or a sample, with no load figure */
-#define kCsHeatN      4                 /* the heat figures kept, by Tiger's sensor-id 0-3 */
+#define kCsHeatN      4                 /* the heat figures kept, by Mac OS X's sensor number 0-3 (cpuspeed_heat.h) */
 #define kCsTempNone   (-128)            /* temp[i]: no reading (no sensor, a failed read, the ADT7460's 0x80) */
 
 enum { kCsModeFull = 0, kCsModeHalf = 1, kCsModeAuto = 2, kCsModeCount = 3 };
@@ -44,9 +44,10 @@ enum {                                  /* flags: the driver's state now */
     kCsFlagHeat     = 0x04              /* the heat brake holds the processor at half speed */
 };
 enum {                                  /* heat: what the heat brake has (layout 2) */
-    kCsHeatTable    = 0x01,             /* this Mac has Tiger's table (a PowerBook5,4) */
-    kCsHeatFound    = 0x02,             /* the ADT7460 and its temperature nodes were found and answered */
-    kCsHeatRead     = 0x04,             /* a pass has read the sensors (0.1d4: the tick queued one, and it ran) */
+    kCsHeatTable    = 0x01,             /* this Mac's limits are known (until 1.1 a PowerBook5,4's alone) */
+    kCsHeatFound    = 0x02,             /* the ADT7460 or ADT7467 is in the tree, with sensors to read (1.2: also one
+                                         * that has not answered yet: every pass asks it again) */
+    kCsHeatRead     = 0x04,             /* a pass has run (0.1d4: the tick queued one); temp[] says what it read */
     kCsHeatTest     = 0x08,             /* the run-48 brake test's limits are in force (development builds) */
     kCsHeatBusDown  = 0x10              /* the sensors stopped answering: read once a minute until they do */
 };
@@ -57,11 +58,12 @@ enum {                                  /* panelCall selectors: pascal long CsPa
     kCsCallMeasure = 4,                 /* measure the clock now: returns MHz x 10, or 0 if not now */
     kCsCallFlush   = 5,                 /* write the pending log lines */
     kCsCallHeatTest = 6                 /* arg 1: the brake test's limits (5 C above the readings now) until a
-                                           restart; arg 0: Tiger's again. Returns noErr, or -1 with no readings */
+                                           restart; arg 0: the Mac's own again. Returns noErr, or -1 with no
+                                           readings */
 };
 enum {                                  /* machine (1.1): the Mac, by the device tree's model */
     kCsMacOther  = 0,                   /* any other model, or none (QEMU's PowerMac3,1) */
-    kCsMacPB54   = 1,                   /* "PowerBook5,4": the 15-inch PowerBook G4 1.5 GHz, the heat brake's Mac */
+    kCsMacPB54   = 1,                   /* "PowerBook5,4": the 15-inch PowerBook G4 of 2004 */
     kCsMacPB67   = 2                    /* "PowerBook6,7": the iBook G4, Mid 2005 (12- and 14-inch alike) */
 };
 enum {                                  /* kCsCallOpen's arg: what the panel is and what its window got, for the log */
@@ -87,8 +89,8 @@ typedef struct CsShared {
     volatile UInt32 mhz10;              /*  48 the last clock measurement, MHz x 10; 0 = none yet */
     volatile UInt32 hid1;               /*  52 HID1 as last read by call 113; 0 = never */
     volatile UInt32 gpio;               /*  56 0x100 | the voltage GPIO byte as last read; 0 = never */
-    UInt32          machine;            /*  60 kCsMac*, from the device tree's model (1.1: the About's choice of
-                                           words; 1.0 left it 0, so the layout number stays 2) */
+    UInt32          machine;            /*  60 kCsMac*, from the device tree's model (1.1's About chose its words by it;
+                                           1.2's has one text, and nothing reads it; 1.0 left it 0) */
     UInt32          reserved[3];        /*  64 (layout 1 kept a temperature's place at 60; layout 2's are at 256 on) */
     volatile UInt16 load[kCsGraphN];    /*  76 per mille, one a second, or kCsLoadNone */
     volatile UInt8  speed[kCsGraphN];   /* 196 kCsPt* bits */
@@ -101,11 +103,13 @@ typedef struct CsShared {
                                            0.1d2 and 0.1d3 counted OS 9's accRun, which a game holds off) */
     volatile UInt32 heatFails;          /* 264 sensor reads that failed since start-up */
     volatile UInt32 heatGapMax;         /* 268 the longest time between two passes, 100 ms ticks */
-    volatile SInt8  temp[kCsHeatN];     /* 272 the last readings, whole degrees C, by sensor-id; or kCsTempNone */
+    volatile SInt8  temp[kCsHeatN];     /* 272 the last readings, whole degrees C, by sensor number; or kCsTempNone.
+                                           1.2: 0 is the chip's own (register 0x26), 1 remote 1 (0x25); before, the
+                                           other way round */
     volatile SInt8  tempMax[kCsHeatN];  /* 276 the highest reading since start-up, or kCsTempNone */
     volatile UInt8  limitOn[kCsHeatN];  /* 280 the brake's limit in force (state 0's top): on at this or above */
     volatile UInt8  limitOff[kCsHeatN]; /* 284 its release (state 1's bottom): off at this or below; 0 = no sensor */
-    volatile UInt8  state[kCsHeatN];    /* 288 Tiger's state of each sensor: 0-3, or 4 above the top band */
+    volatile UInt8  state[kCsHeatN];    /* 288 each sensor's state, as Mac OS X counts: 0-3, or 4 above the top band */
     volatile UInt32 heatOnAt;           /* 292 the 100 ms tick's count when the brake last went on (0.1d4; it was
                                            TickCount before); 0 = never */
     UInt32          reserved2[2];       /* 296 */

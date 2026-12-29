@@ -13,6 +13,10 @@ the panel's call). Two classes of entry: the hardware-level ones (ENTRIES) may r
 SIH_ONLY; the handlers (SIH_ENTRIES) may reach SIH_ONLY, the KeyWest transfers and the pass, but nothing in
 FORBIDDEN (the log, the clock, the text formatting).
 
+1.2: a name that is neither defined in the sources nor in KNOWN is a finding too. Until then such a name passed in
+silence: a review planted LogF, PBWriteSync, Delay and sprintf in HeatScan, and each version was "CLEAN". Every run now
+plants calls like those in memory (PLANTED) and fails if it does not find each of them.
+
 Run it again after any change that moves work between execution levels, and after any change to a function that runs
 at interrupt level.
 
@@ -44,6 +48,9 @@ SIH_ONLY = {
     "KwXfer": "KeyWest transfer (only in the heat brake's handlers: one secondary interrupt handler at a time)",
     "KwWaitIsr": "KeyWest poll (only in the handlers)", "KwRd": "KeyWest register (only in the handlers)",
     "KwWr": "KeyWest register (only in the handlers)", "HeatRead": "a KeyWest transfer (only in the handlers)",
+    # 1.2: one register of the chip, the look at the controller before a pass, and the chip's number format
+    "AdtRd": "a KeyWest transfer (only in the handlers)", "HeatBusBusy": "a KeyWest register (only in the handlers)",
+    "HeatFormat": "a KeyWest transfer and gRh (only in the handlers)", "HeatYield": "the pass's own count (only in HeatSih)",
     "HeatScan": "the heat pass (only in HeatSih)", "HeatTake": "the sensors' states and gRh (only in the handlers)",
     "HeatDecide": "the brake and gRh (only in the handlers)", "HeatPublish": "the heat figures (only in the handlers)",
     "HeatTestBands": "the sensors' bands (only in HeatTestSih)",
@@ -107,10 +114,14 @@ FORBIDDEN = {
     # secondary interrupt level, one handler at a time, as Keyboard Light 0.2d2's and the CPU temperature module
     # 1.9t1's transfers do (its test build, with VM off): those are no longer forbidden here. Its logging stays at
     # task level.
-    "KwLog": "the log", "HeatFind": "Name Registry + the KeyWest bus at INIT time",
-    "HeatFindChip": "Name Registry + the log (INIT time)",
+    "KwLog": "the log", "LogF": "the log (a macro: Lg)", "HeatFind": "Name Registry + the KeyWest bus at INIT time",
+    "HeatFindChip": "Name Registry + the log (INIT time)", "HeatFindBus": "Name Registry + the log (INIT time)",
+    "HeatSensors": "the log (INIT time)", "PropList": "Name Registry", "HeatTableFor": "installation (the model's name)",
+    "HeatListPart": "installation (the tree's lists)", "HeatSensorId": "installation (the tree's lists)",
     "HeatTest": "the brake test (the panel's call: task level; its handler is HeatTestSih)",
     "HeatLog": "accRun: the log (task level)", "HeatTemps": "the log's text (snprintf)",
+    "HeatLimits": "the log's text (snprintf)", "ChipText": "the log's text (snprintf)", "FormatText": "the log's text",
+    "ChipName": "the log's text",
     "OpenInstalledDriver": "Device Manager (installation)", "GetDCtlEntry": "the unit table (installation)",
 }
 
@@ -127,6 +138,24 @@ ALLOWED = {
     # driver's ApShimSecondaryHandler, usb2-ehci's vhub_sih and the DVD stand-in's DrawSIH all queue from there).
     ("CsTickTask", "QueueSecondaryInterruptHandler"),
 }
+
+
+# Names without a body here that may be called at any level, each for its reason. Anything else that is neither followed
+# nor FORBIDDEN is a finding: nobody has thought about it yet. Never add one to silence a surprise.
+KNOWN = {
+    "if", "for", "while", "switch", "return", "sizeof",       # C's own words, which read like calls
+    "__asm__", "__volatile__", "volatile",                    # gcc's: the instructions are in the source
+    "CS_SYNC", "CS_PREEMPT",                                  # the logic's two hooks: eieio, and nothing
+    "memcpy", "memset",                                       # newlib's: only the memory they are given, no shared state
+    "CompareAndSwap", "CurrentExecutionLevel",                # DriverServicesLib's: made for any level
+}
+
+# Planted in memory by every run, one at a time, in the function named: each must be found.
+PLANTED = [("HeatScan", "Lg"), ("HeatScan", "LogF"), ("HeatScan", "PBWriteSync"), ("HeatScan", "Delay"),
+           ("HeatScan", "sprintf"), ("SwVerify", "TickCount"), ("CsTickTask", "HeatRead"), ("CsSleepProc", "SomeNewCall")]
+
+FN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_ \t\*]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{]*?\)\s*\{", re.M | re.S)
+CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
 
 def strip(t):
@@ -153,11 +182,11 @@ def strip(t):
     return "".join(out)
 
 
-def main():
-    clean = "\n".join(strip(open(p, encoding="utf-8", errors="replace").read()) for p in SOURCES)
-    fn_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_ \t\*]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{]*?\)\s*\{", re.M | re.S)
+def audit(clean):
+    """The sources' text, stripped, to (the functions' bodies, how often each is defined, the functions reached, those at
+    secondary interrupt level, the allowed calls, the findings)."""
     funcs, defs = {}, collections.Counter()
-    for m in fn_re.finditer(clean):
+    for m in FN_RE.finditer(clean):
         name, start = m.group(1), m.end() - 1
         depth, i, n = 0, start, len(clean)
         while i < n:
@@ -172,24 +201,7 @@ def main():
         defs[name] += 1
     # Function-like macros the includer defines for the logic (CS_SYNC, CS_PREEMPT) expand to nothing that matters
     # here; the hardware hooks (HwTb, HwGpioRd, HwGpioWr, HwDfs) are real functions and are followed.
-    call_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-    callees = {f: set(call_re.findall(b)) for f, b in funcs.items()}
-
-    missing = [e for e in ENTRIES + SIH_ENTRIES if e not in funcs]
-    if missing:
-        print("!! entry point(s) not found: %s -- check ENTRIES" % missing)
-        sys.exit(2)
-    for must in ("SwStep", "SwFullNow", "SwVerify", "RingPut", "NKDfs", "NKTaskCpu", "HwGpioWr", "Target",
-                 "HeatScan", "HeatRead", "HeatTake", "HeatDecide", "HeatPublish", "HeatDue", "HeatLookup", "KwXfer",
-                 "KwTicks"):
-        if must not in funcs:
-            print("!! %s was not parsed as a function: the audit would miss its body" % must)
-            sys.exit(2)
-    # The two builds' stand-ins: each must have been found twice, or one build's body is not audited.
-    for twice in ("HeatRead", "HeatFindChip"):
-        if defs[twice] != 2:
-            print("!! %s was parsed %d times, not 2 (the Mac's and CS_QTEST's): check the #ifdef" % (twice, defs[twice]))
-            sys.exit(2)
+    callees = {f: set(CALL_RE.findall(b)) for f, b in funcs.items()}
     findings, allowed_hits = [], []
 
     def walk(entries, forbidden):
@@ -202,6 +214,9 @@ def main():
             for c in sorted(callees.get(fn, ())):
                 if c in forbidden:
                     (allowed_hits if (fn, c) in ALLOWED else findings).append((seen[fn] + [c], forbidden[c]))
+                elif c not in funcs and c not in KNOWN:
+                    findings.append((seen[fn] + [c], "a name this audit does not know: what does it call, and at what level "
+                                                     "may it be called?"))
                 if c in funcs and c not in seen:
                     seen[c] = seen[fn] + [c]
                     q.append(c)
@@ -209,7 +224,33 @@ def main():
 
     hw = walk(ENTRIES, dict(FORBIDDEN, **SIH_ONLY))
     sih = walk(SIH_ENTRIES, FORBIDDEN)
-    seen = dict(hw, **sih)
+    return funcs, defs, dict(hw, **sih), sih, allowed_hits, findings
+
+
+def main():
+    clean = "\n".join(strip(open(p, encoding="utf-8", errors="replace").read()) for p in SOURCES)
+    funcs, defs, seen, sih, allowed_hits, findings = audit(clean)
+    missing = [e for e in ENTRIES + SIH_ENTRIES if e not in funcs]
+    if missing:
+        print("!! entry point(s) not found: %s -- check ENTRIES" % missing)
+        sys.exit(2)
+    for must in ("SwStep", "SwFullNow", "SwVerify", "RingPut", "NKDfs", "NKTaskCpu", "HwGpioWr", "Target",
+                 "HeatScan", "HeatRead", "HeatTake", "HeatDecide", "HeatPublish", "HeatDue", "HeatLookup", "KwXfer",
+                 "KwTicks", "AdtRd", "HeatBusBusy", "HeatFormat", "HeatDecode", "HeatYield", "SwEnter", "SwStepIn"):
+        if must not in funcs:
+            print("!! %s was not parsed as a function: the audit would miss its body" % must)
+            sys.exit(2)
+    # The two builds' stand-ins: each must have been found twice, or one build's body is not audited.
+    for twice in ("AdtRd", "HeatBusBusy", "HeatFindBus"):
+        if defs[twice] != 2:
+            print("!! %s was parsed %d times, not 2 (the Mac's and CS_QTEST's): check the #ifdef" % (twice, defs[twice]))
+            sys.exit(2)
+    for fn, call in PLANTED:
+        m = next(x for x in FN_RE.finditer(clean) if x.group(1) == fn)
+        found = audit(clean[:m.end()] + " %s(); " % call + clean[m.end():])[5]
+        if not any(p[-2:] == [fn, call] for p, _w in found):
+            print("!! %s planted in %s was not found: this audit proves nothing" % (call, fn))
+            sys.exit(2)
 
     print("audited %s: %d functions, %d reachable below task level: %s"
           % (", ".join(os.path.relpath(p, HERE) for p in SOURCES), len(funcs), len(seen), " ".join(sorted(seen))))
@@ -220,6 +261,7 @@ def main():
     for a in unused:
         print("  (an ALLOWED entry no path uses: %s -> %s; remove it if the design changed)" % a)
     if not findings:
+        print("  (each of %d calls planted in memory was found: %s)" % (len(PLANTED), ", ".join("%s in %s" % (c, f) for f, c in PLANTED)))
         print("CLEAN -- no task-level-only primitive is reachable below task level.")
         sys.exit(0)
     print("!! %d VIOLATION(S):" % len(findings))

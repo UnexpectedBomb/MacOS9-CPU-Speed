@@ -124,15 +124,15 @@ resource 'vers' (1, "CPU Speed") {
 
 /* The description, since 2026-12-26: what Extensions Manager shows under "Show Item Information" and Balloon Help over
  * the file. 'hfdr' -5696 (kHMHelpID), one string, laid out as ATI's own extensions have it: at most 255 characters (this
- * is 254), the file's name first, no version, and \r for a new line (Rez makes \n a line feed). build-cpuspeed.sh checks
+ * is 238), the file's name first, no version, and \r for a new line (Rez makes \n a line feed). build-cpuspeed.sh checks
  * it with check-desc.py. */
 resource 'hfdr' (-5696, purgeable) {
 	HelpMgrVersion, hmDefaultOptions, 0, 0,
 	{
 		HMStringItem {
-			"CPU Speed\r\rRuns the processor at full or half speed, or switches automatically as the work needs, and graphs "
-			"its load. For the 15-inch PowerBook G4 (PowerBook5,4), where it also slows a processor that is too hot, and "
-			"the iBook G4 Mid 2005 (PowerBook6,7)."
+			"CPU Speed\r\rRuns the processor at full or half speed, or switches automatically as the work needs, graphs "
+			"its load, and slows a processor that is too hot. For the PowerBook G4 and iBook G4 models PowerBook5,4 to 5,7, "
+			"6,4, 6,5, 6,7 and 6,8."
 		}
 	}
 };

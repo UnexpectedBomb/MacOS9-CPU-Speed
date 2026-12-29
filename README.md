@@ -5,12 +5,11 @@ its load.** The PowerPC 7447A in these laptops can run at half its speed, at a l
 little to do, helping the laptop stay cooler. Mac OS 9 does not know this processor and never switches it. CPU Speed does.
 
 > **CPU Speed needs a Mac OS ROM file that is made for it.** With any other ROM file it shows the processor's load, but cannot switch
-> the speed. Mine for the PowerBook5,4 and the PowerBook6,7 are in
-> [MacOS9-G4-Laptop-ROMs](https://github.com/UnexpectedBomb/MacOS9-G4-Laptop-ROMs).
+> the speed. Mine are in [MacOS9-G4-Laptop-ROMs](https://github.com/UnexpectedBomb/MacOS9-G4-Laptop-ROMs): one for the aluminum
+> PowerBook G4, the AlBook, and one for the iBook G4 of mid 2005.
 
-> **Status: 1.1, the first public release.** It works on real hardware, on two laptops running Mac OS 9.2.2. The iBook runs this
-> version. The PowerBook ran the last test version before it, whose speed switch and heat brake are the same. It is a hobby project,
-> offered as-is.
+> **Status: 1.2, the first public release.** It works on real hardware, on two laptops running Mac OS 9.2.2, a PowerBook5,4 and a
+> PowerBook6,7. It is a hobby project, offered as-is.
 
 ## Compatible Macs
 
@@ -18,7 +17,7 @@ Every G4 laptop that Apple made for Mac OS X only, from 2003 on, has two process
 PowerBook5,1 start at the slower one, and Mac OS 9 leaves them there. With my ROM file, CPU Speed switches those marked Tested, and should
 switch those marked Expected. Their slower speed is exactly half.
 
-| Laptop | Model identifier | Full speed | Slow speed | Compatiblity |
+| Laptop | Model identifier | Full speed | Slow speed | Compatibility |
 |---|---|---|---|---|
 | PowerBook G4 15-inch, 2004 | PowerBook5,4 | 1.5 GHz | 750 MHz | **Tested,** works |
 | iBook G4 14-inch, mid 2005 | PowerBook6,7 | 1.42 GHz | 710 MHz | **Tested,** works |
@@ -44,19 +43,22 @@ processor and switches it in the same way.
 **To find the model identifier,** choose About This Mac from the Apple menu in Mac OS X, and click More Info. It is in the hardware
 overview, in the line Model Identifier or Machine Model. An iBook G4 calls itself PowerBook6,3, 6,5 or 6,7.
 
-- **The ROM file:** on a PowerBook, CPU Speed needs my ROM file for the PowerBook5,4, and on an iBook the one for the iBook.
-  [This table](https://github.com/UnexpectedBomb/MacOS9-G4-Laptop-ROMs#which-laptop-do-you-have) shows the page for your laptop. On the PowerBook5,4
+- **The ROM file:** on a PowerBook, CPU Speed needs my ROM file for AlBooks, and on an iBook the one for the iBook of mid 2005.
+  [This table](https://github.com/UnexpectedBomb/MacOS9-G4-Laptop-ROMs#which-laptop-do-you-have) shows what each does on your laptop. On the PowerBook5,4
   and the PowerBook6,7 the ROM file alone gives full speed from the start. On the others it takes CPU Speed.
-- **iBook G4 12-inch of mid 2005:** [Bruno Castelló's set](https://github.com/brunocastello/MacOS9-Sleep) is the one to use on it. It keeps the
-  community's ROM file, so with it CPU Speed only shows the load, and the processor probably stays at half speed.
+- **iBook G4 12-inch of mid 2005:** there is also [Bruno Castelló's set](https://github.com/brunocastello/MacOS9-Sleep), made for it and tested on it. It
+  keeps the community's ROM file, so with it CPU Speed only shows the load, and the processor probably stays at half speed.
   [One typed line](https://github.com/UnexpectedBomb/MacOS9-G4-Laptop-ROMs/blob/main/Other-PowerBooks.md#full-speed-without-any-rom-file) should change that.
 - **PowerBook5,5:** one thing is open. CPU Speed needs the pin that sets the processor's voltage. All others marked Expected have it where CPU Speed
   looks for it, but for this one I have found no listing that shows it. If it is somewhere else, CPU Speed switches nothing.
 - **Older processors** (PowerPC 7447 and 7455) change their speed in another way. On these laptops, and on every other Mac, CPU Speed only
   shows the load.
-- **Heat:** only a PowerBook5,4 has the [heat brake](#the-heat-brake). On the other laptops marked Tested or Expected, CPU Speed runs the processor at
-  full speed from its first start on, and nothing slows it down if it gets too hot. **If yours gets hot, choose Automatic or Half speed.** The owner
-  of a PowerBook5,3 [reports](https://forums.macos9lives.com/index.php?topic=4841.0) that its fans never run under Mac OS 9, and shows a startup script
+- **Heat:** CPU Speed runs the processor at full speed from its first start on. For every laptop marked Tested or Expected it has a
+  [heat brake](#the-heat-brake), which slows a processor that gets too hot, at the limits that Mac OS X has for that model. I have only seen it
+  act on the PowerBook5,4. **On a model marked Expected, look at the line under the graph:** it should show three temperatures and their limits. If
+  it says that no sensor was found, or that the sensors do not answer, choose Half speed, and please [tell me](../../issues).
+- **If yours gets warmer than you like, choose Automatic or Half speed.** On my two laptops the fan comes on by itself, on the PowerBook5,4 at
+  about 60 °C. But the owner of a PowerBook5,3 [reports](https://forums.macos9lives.com/index.php?topic=4841.0) that its fans never run under Mac OS 9, and shows a startup script
   there that turns them on.
 - **The speeds** are from Apple's hardware notes, startup logs and owners' measurements. Those of the PowerBook5,2 with 1.0 GHz, of the
   PowerBook5,5 and of the PowerBook6,3 I have calculated.
@@ -64,15 +66,15 @@ overview, in the line Model Identifier or Machine Model. An iBook G4 calls itsel
 ## What you need
 
 - **One of the laptops marked Tested or Expected, with Mac OS 9.2.2 and my ROM file,** see above.
-- **If you use my temperature module for the Control Strip,**
-  [MacOS9-G4-CPU-Temp](https://github.com/UnexpectedBomb/MacOS9-G4-CPU-Temp), version 2.0 or later of it, and virtual memory off in the
-  Memory control panel. On the PowerBook both programs read the same sensors over the same internal bus, and only then do they take
-  turns on it.
+- **If you use my temperature module for the Control Strip** (CPUTempCSM, which the About window calls CPU Temperature Monitor): version 2.0 or
+  later of it, from [MacOS9-G4-CPU-Temp](https://github.com/UnexpectedBomb/MacOS9-G4-CPU-Temp), and virtual memory off in the Memory control
+  panel. Both programs read the same sensors over the same internal bus, and only then do they take turns on it. With virtual memory on, the
+  module may now and then miss a reading or show a wrong one.
 
 ## Install
 
 1. Install the ROM file first, as its page says.
-2. Download `CPUSpeed_1.1.bin` from [Releases](../../releases), and expand it with StuffIt Expander.
+2. Download `CPUSpeed_1.2.bin` from [Releases](../../releases), and expand it with StuffIt Expander.
 3. Drop **CPU Speed** into the **Control Panels** folder in the System Folder, and restart.
 
 To remove it, drag it out of the Control Panels folder and restart.
@@ -90,14 +92,25 @@ under it a bar with the speed at that time: blue for full, orange for half.
 
 ### The heat brake
 
-On the PowerBook5,4 CPU Speed also does what Mac OS X does there when it gets too hot. It reads the three temperature sensors every five
-seconds, also during a game. When one of them reaches its limit (76, 75 or 82 °C), the processor runs at half speed, whatever you have
-chosen, until it has cooled to 2 °C below the limit. Meanwhile the buttons are dimmed, and the line under the graph says why. My PowerBook
-has not come near these limits so far, the most I have seen is 65 °C. So I tested the brake with lower ones.
+CPU Speed also does what Mac OS X does on these laptops when they get too hot. It reads the three temperature sensors every five
+seconds, also during a game. When one of them reaches its limit, the processor runs at half speed, whatever you have chosen, until each
+sensor that did so has cooled to a little below it. Meanwhile the buttons are dimmed, and the line under the graph says why. (Mac OS X also
+watches the battery's temperature, which CPU Speed does not read.)
 
-**The iBook has no heat brake.** CPU Speed keeps the speed you choose there, however warm the iBook gets. Mac OS X would switch to half speed
-when the sensor near the power supply and the memory reads 63 °C, and at full speed mine has read 68 °C there. Choose Automatic or Half
-speed if yours gets that warm.
+The limits are Mac OS X's own for each model, in °C. The panel shows the temperatures in this order:
+
+| Laptop | At the sensor chip | Under the processor | The third sensor |
+|---|---|---|---|
+| PowerBook5,4 and 5,6 | 76 | 75 | 82 |
+| PowerBook5,5 | 68 | 68 | 68 |
+| PowerBook5,7 | 67 | 67 | 67 |
+| PowerBook6,4 and 6,8 | 54 | 79 | 103 |
+| iBook G4, PowerBook6,5 and 6,7 | 63 | 83 | 92 |
+
+As far as I have seen, my two laptops have not needed it: the most under the processor was 63 °C on the PowerBook5,4 and 68 °C on the
+PowerBook6,7. So I tested the brake on the PowerBook with lower limits, in the version before this one. During a game of Unreal Tournament a
+sensor reached its limit: the processor went to half speed, and stayed there for the rest of the game, until I put the normal limits back. In
+earlier test versions the brake also let go by itself, once the sensors had cooled.
 
 ## Good to know
 
@@ -110,8 +123,8 @@ speed if yours gets that warm.
 
 - **The laptop does not finish starting up:** hold Shift during startup, which turns all extensions off, and take CPU Speed out of the
   Control Panels folder.
-- **The speed does not change:** the lines under the graph say why, and so does the `CPU Speed Log`. (The ROM r3s4fdgk that they may name is
-  the PowerBook's. The iBook's is r6.) Open an [issue](../../issues) with the log and your Mac's model.
+- **The speed does not change:** the lines under the graph say why, and so does the `CPU Speed Log`. Open an
+  [issue](../../issues) with the log and your Mac's model.
 
 ## How it works
 
@@ -121,7 +134,7 @@ speed if yours gets that warm.
   processor where it is safe.
 - **Automatic** follows the rule that Apple published with Mac OS X. The load is measured ten times a second, as the time that the
   NanoKernel's idle task did not get.
-- **The heat brake** follows Mac OS X's limits for this PowerBook.
+- **The heat brake** follows Mac OS X's rule and its limits for each model.
 - **No model is checked for the switch,** only what it needs: the processor, the ROM's call, and the voltage pin where these two laptops have it.
   Where one of them is missing, CPU Speed switches nothing.
 
@@ -147,7 +160,7 @@ Apple.
 
 ## Related
 
-- [MacOS9-G4-Laptop-ROMs](https://github.com/UnexpectedBomb/MacOS9-G4-Laptop-ROMs): the ROM files, with one page for each laptop
+- [MacOS9-G4-Laptop-ROMs](https://github.com/UnexpectedBomb/MacOS9-G4-Laptop-ROMs): the two ROM files, and what else these laptops need
 - [MacOS9-G4-CPU-Temp](https://github.com/UnexpectedBomb/MacOS9-G4-CPU-Temp): the processor's temperature in the Control Strip
 - [MacOS9-Keyboard-Backlight](https://github.com/UnexpectedBomb/MacOS9-Keyboard-Backlight): the keys for the PowerBook's keyboard light
 - [MacOS9-Sleep-Assistant](https://github.com/UnexpectedBomb/MacOS9-Sleep-Assistant): sleep and wake for G4 Macs with an NEC USB chip

@@ -35,12 +35,16 @@
  *   The up switch waits for its voltage in a one-shot Time Manager task, so the 100 ms tick never spins 1 ms.
  *
  * WHO CALLS WHAT, and why the order is safe without masking interrupts:
- *   - the 100 ms tick and the up switch's one-shot are Time Manager tasks: they never interrupt each other;
- *   - the sleep proc may be interrupted by either, never the other way round;
+ *   - the 100 ms tick and the up switch's one-shot are Time Manager tasks: at interrupt level they never interrupt each
+ *     other. With virtual memory on, OS 9 can put one off to task level, and there the other can interrupt it; since
+ *     1.2 the one inside then leaves the switch alone (SwEnter);
+ *   - the sleep proc may be interrupted by either, never the other way round: a sleep begins at task level (the log gives
+ *     the level with each message). A demand inside a down switch could end in that switch's low select at full clock;
  *   - SwFullNow (the sleep proc) is called only after the caller has set its "sleeping" flag, so a tick that runs
  *     inside it can only ask for full speed: it can raise the voltage again or finish an up switch, never lower it.
- *   test/logic_test.c runs a tick at every CS_PREEMPT point and checks, at every hardware write, that the clock is
- *   never full unless the voltage select has been high for waitTb.
+ *   test/logic_test.c runs a tick at every CS_PREEMPT point, and one task inside the other at every access to the
+ *   hardware, and checks, at every hardware write, that the clock is never full unless the voltage select has been high
+ *   for waitTb.
  */
 #ifndef CPUSPEED_LOGIC_H
 #define CPUSPEED_LOGIC_H
@@ -63,6 +67,7 @@ static long   HwDfs(UInt32 op, UInt32 *hid1);
 #define kSwitchPm   500UL           /* kSwitchThreshold */
 #define kPinsCap    1000000UL
 #define kHoldTicks  100UL           /* after a fault: 10 s of 100 ms ticks */
+#define kBusyTicks  600UL           /* a step takes less than 1 ms: one still open after a minute was never ended */
 
 /* ---------------------------------------------------------------------------------------- the event ring ---- */
 /* One producer per ring (the Time Manager tasks share one, the sleep proc has its own, and since 0.1d4 the heat
@@ -74,7 +79,7 @@ enum {
     kEvUpDone,          /* b: HID1 after; c: timebase ticks the voltage had been high */
     kEvDown,            /* a: kSrc*; b: HID1 after the DFS set; c: GPIO after the voltage write */
     kEvFault,           /* a: kFlt*; b, c: what was read */
-    kEvSleepMsg,        /* a: the sleep queue message */
+    kEvSleepMsg,        /* a: the sleep queue message; b (1.2): CurrentExecutionLevel + 1 where it came */
     kEvSleepFull,       /* a: 1 = it had been at half speed; b: HID1 after; c: GPIO after */
     kEvWake,            /* b: HID1 at the wake; c: GPIO at the wake */
     kEvMismatch,        /* a: the clock the driver thought; b: HID1; c: GPIO */
@@ -91,7 +96,13 @@ enum {
     kEvHeatWake,        /* the first pass after a wake put the sensors back in state 0; a: the Mac's state before */
     /* ... and two from the tick (its ring, gRt) */
     kEvHeatQErr,        /* b: QueueSecondaryInterruptHandler's error; c: refusals so far */
-    kEvHeatStale        /* b: passes given up so far: queued and not run within 5 s */
+    kEvHeatStale,       /* b: passes given up so far: queued and not run within 5 s */
+    /* 1.2: three more of the pass's (gRh) */
+    kEvHeatBusy,        /* the controller was in use, so the pass left it alone; b: such passes so far */
+    kEvHeatFormat,      /* the ADT7467's register 0x7C changed; a: 1 = Offset 64 now, 0 = two's complement; b: the
+                           register now; c: before */
+    kEvHeatChip         /* the chip's device ID; a: 0 = told now, but not at start-up, 1 = another than before; b: the
+                           ID; c: the one before */
 };
 enum { kSrcMode = 1, kSrcAuto = 2, kSrcSleep = 3, kSrcStart = 4, kSrcHeat = 5 /* the heat brake (0.1d2) */ };
 enum { kFltGpioUp = 1, kFltPinUp, kFltDfsUp, kFltDfsDown, kFltPinDown, kFltSleepPin, kFltSleepDfs };
@@ -153,6 +164,8 @@ typedef struct CsSwitch {
     UInt32 switches, faults;
     UInt16 src;             /* who asked for the switch in progress (kSrc*) */
     UInt16 pad;
+    volatile UInt32 busy;   /* 1 while a task makes a step or a look (SwEnter) ... */
+    volatile UInt32 busyAt; /* ... which it began at this tick count: written before busy */
 } CsSwitch;
 
 static UInt32 TbLo(void) { UInt32 h, l; HwTb(&h, &l); return l; }
@@ -171,9 +184,29 @@ static void SwFault(CsSwitch *sw, CsRing *r, UInt16 which, UInt32 b, UInt32 c, U
     RingPut(r, kEvFault, which, b, c);
 }
 
-/* One step toward target (kCsClkFull or kCsClkHalf), from the 100 ms tick (tick = its count) or the one-shot.
- * Returns 1 when an up switch is waiting for its voltage: call again after waitTb. avg goes into the log only. */
-static int SwStep(CsSwitch *sw, CsRing *r, UInt32 target, UInt16 src, UInt32 avg, UInt32 tick)
+/* 1.2: one task at a time. With virtual memory on, one Time Manager task can come inside the other (WHO CALLS WHAT). The
+ * one inside then leaves the switch alone, and the next tick does what it would have done. Without this, a down switch
+ * held up long enough for the others to make a whole up switch inside it would go on to lower the select at full clock
+ * (seen in test/logic_test.c, 7, and nowhere else). A step that is never ended keeps the others away for kBusyTicks, not
+ * for good. That is a minute and not a second, because a step that is taken over and then goes on after all has the same
+ * fault. Meanwhile the speed stays as that step left it, at half clock or on a high select; only a sleep does not wait
+ * (SwFullNow), nor the look after a wake (CsSleepProc). Returns 1 if the switch is the caller's, who ends with SwLeave. */
+static int SwEnter(CsSwitch *sw, UInt32 tick)
+{
+    if (sw->busy && tick - sw->busyAt < kBusyTicks) return 0;
+    sw->busyAt = tick;                                      /* first: no task may see busy with an old time */
+    sw->busy = 1;
+    CS_SYNC();
+    return 1;
+}
+static void SwLeave(CsSwitch *sw)
+{
+    CS_SYNC();
+    sw->busy = 0;
+}
+
+/* SwStep's own work, the switch being the caller's. */
+static int SwStepIn(CsSwitch *sw, CsRing *r, UInt32 target, UInt16 src, UInt32 avg, UInt32 tick)
 {
     UInt32 hid1 = 0, g, t;
     long st;
@@ -232,6 +265,17 @@ static int SwStep(CsSwitch *sw, CsRing *r, UInt32 target, UInt16 src, UInt32 avg
     return 0;
 }
 
+/* One step toward target (kCsClkFull or kCsClkHalf), from the 100 ms tick (tick = its count) or the one-shot.
+ * Returns 1 when an up switch is waiting for its voltage: call again after waitTb. avg goes into the log only. */
+static int SwStep(CsSwitch *sw, CsRing *r, UInt32 target, UInt16 src, UInt32 avg, UInt32 tick)
+{
+    int again;
+    if (!SwEnter(sw, tick)) return 0;
+    again = SwStepIn(sw, r, target, src, avg, tick);
+    SwLeave(sw);
+    return again;
+}
+
 /* Full speed now, synchronously: the sleep proc, AFTER its caller has set the sleeping flag (so any tick that runs
  * in here asks for full speed too). Returns 1 if the processor is at full speed on a high voltage select when it
  * returns, 0 if not (a fault was recorded: the select never read high, or DFS did not clear). */
@@ -272,22 +316,25 @@ static int SwFullNow(CsSwitch *sw, CsRing *r)
 }
 
 /* Read the hardware back and believe it (the tick, once a second, not while sleeping; the sleep proc at a wake).
- * Full clock on a low voltage select is the one state that must never last: the select goes high at once. */
-static void SwVerify(CsSwitch *sw, CsRing *r)
+ * Full clock on a low voltage select is the one state that must never last: the select goes high at once. tick as in
+ * SwStep. */
+static void SwVerify(CsSwitch *sw, CsRing *r, UInt32 tick)
 {
     UInt32 hid1 = 0, g, actual;
-    if (sw->state != kSwIdle) return;
-    if (HwDfs(kNKDFSRead, &hid1) != 0) return;
-    g = HwGpioRd();
-    actual = (hid1 & kHID1_DFS) ? kCsClkHalf : kCsClkFull;
-    if (actual == kCsClkFull && !(g & kGpioPin)) {
-        HwGpioWr(kVoltHigh);
-        RingPut(r, kEvVoltFix, 0, hid1, g);
+    if (sw->state != kSwIdle || !SwEnter(sw, tick)) return;
+    if (HwDfs(kNKDFSRead, &hid1) == 0) {
+        g = HwGpioRd();
+        actual = (hid1 & kHID1_DFS) ? kCsClkHalf : kCsClkFull;
+        if (actual == kCsClkFull && !(g & kGpioPin)) {
+            HwGpioWr(kVoltHigh);
+            RingPut(r, kEvVoltFix, 0, hid1, g);
+        }
+        if (actual != sw->clock) {
+            RingPut(r, kEvMismatch, (UInt16)sw->clock, hid1, g);
+            sw->clock = actual;
+        }
     }
-    if (actual != sw->clock) {
-        RingPut(r, kEvMismatch, (UInt16)sw->clock, hid1, g);
-        sw->clock = actual;
-    }
+    SwLeave(sw);
 }
 
 #endif

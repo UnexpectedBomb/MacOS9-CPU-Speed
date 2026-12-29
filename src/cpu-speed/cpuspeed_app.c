@@ -272,7 +272,8 @@ static void DrawGraph(Store *s)
 }
 
 /* ---------------------------------------------------------------------------------------- the status ---- */
-/* "51 / 53 / 57": the sensors the driver reads, in sensor-id order, from a[] ("-" for no reading). */
+/* "51 / 53 / 57": the sensors the driver reads, by Mac OS X's sensor number (since 1.2 the temperature chip's own first,
+ * then the one at the processor: cpuspeed_heat.h), from a[] ("-" for no reading). */
 static char *Temps(char *p, const CsShared *sh, const volatile SInt8 *a)
 {
     int i, n = 0;
@@ -296,19 +297,25 @@ static char *Limits(char *p, const CsShared *sh, const volatile UInt8 *a)
     return p;
 }
 
-/* Whether the heat brake is holding the processor at half speed (0.1d5): it is on, and this Mac's speed can be
- * switched. Where it cannot be (no speed call in the ROM, no 7447A, no core voltage select: kCsCapSwitch is all
- * three), the brake is a reading only, the status says the speed is not switched, and the radio buttons stay as they
- * are. CS_QTEST: QEMU's Mac cannot switch, so QEMU's build leaves that half out, for the test of the buttons and the
- * note (scripts/qemu-cpuspeed-panel-test.py, case "brake"); its first status line still says "not switched". */
-static Boolean BrakeHolds(const CsShared *sh)
+/* Whether the brake has a speed to switch. Where it has not (no speed call in the ROM, no 7447A, no core voltage select:
+ * kCsCapSwitch is all three), the temperatures are readings only, the status says so (HeatLine, since 1.2) and that the
+ * speed is not switched, and the radio buttons stay as they are. CS_QTEST: QEMU's Mac cannot switch, so QEMU's build
+ * leaves that half out, for the test of the buttons and the note (scripts/qemu-cpuspeed-panel-test.py, case "brake");
+ * its first status line still says "not switched". */
+static Boolean CanBrake(const CsShared *sh)
 {
-    if (sh == NULL || !(sh->flags & kCsFlagHeat)) return false;
 #ifdef CS_QTEST
+    (void)sh;
     return true;
 #else
     return (sh->caps & kCsCapSwitch) != 0;
 #endif
+}
+
+/* Whether the heat brake is holding the processor at half speed (0.1d5): it is on, and there is a speed to switch. */
+static Boolean BrakeHolds(const CsShared *sh)
+{
+    return sh != NULL && (sh->flags & kCsFlagHeat) && CanBrake(sh);
 }
 
 /* The heat brake's line, and what the note line should say about it ("" for nothing). */
@@ -319,7 +326,13 @@ static void HeatLine(const CsShared *sh, char *l, char *note)
     char *p = l;
     note[0] = 0;
     if (!(h & kCsHeatTable)) { Cat(l, "Heat brake: none for this Mac model."); return; }
-    if (!(h & kCsHeatFound)) { Cat(l, "Heat brake: no temperature sensor answered at start-up."); return; }
+    if (!(h & kCsHeatFound)) { Cat(l, "Heat brake: no temperature sensor was found."); return; }
+    if (!CanBrake(sh)) {                                      /* the last status line says why */
+        p = Cat(p, "Temperatures: ");
+        p = Temps(p, sh, sh->temp);
+        Cat(p, " " DEG "C (no heat brake: see below)");
+        return;
+    }
     p = Cat(p, on ? "Heat brake ON: " : "Heat brake off: ");
     p = Temps(p, sh, sh->temp);
     p = Cat(p, " " DEG "C (");
@@ -327,8 +340,8 @@ static void HeatLine(const CsShared *sh, char *l, char *note)
     p = Limits(p, sh, on ? sh->limitOff : sh->limitOn);
     Cat(p, test ? ", test)" : ")");
     if (h & kCsHeatBusDown)
-        Cat(note, "The temperature sensors stopped answering, so the brake holds its last state and asks again "
-                  "once a minute.");
+        Cat(note, "The temperature sensors do not answer. The brake stays as it is, and they are asked again once a "
+                  "minute.");
     else if (on) {              /* 0.1d5: the dot is on Half speed and the buttons are dimmed (SetRadios) */
         p = Cat(note, "The Mac is running hot, so the heat brake holds half speed. ");
         Cat(p, sh->mode == kCsModeAuto ? "Automatic comes back once every sensor cools."
@@ -370,10 +383,10 @@ static void StatusLines(Store *s, char *l1, char *l2, char *l3, char *l4)
     else if (flags & kCsFlagHold) Cat(l4, "A switch failed, so none is tried for 10 seconds. The CPU Speed Log says why.");
     else if (BrakeHolds(sh) && note[0]) Cat(l4, note);   /* on a Mac this means it can switch, so the three lines below
                                                            * would not apply anyway; QEMU's build shows it over them */
-    else if (!(caps & kCsCapCall)) Cat(l4, "This Mac OS ROM file has no speed call (ROM r3s4fdgk has it), so "
-                                         "only the graph runs.");
-    else if (!(caps & kCsCap7447A)) Cat(l4, "This processor is not a 7447A, so only the graph runs.");
-    else if (!(caps & kCsCapGpio)) Cat(l4, "No core voltage select was found, so only the graph runs.");
+    else if (!(caps & kCsCapCall)) Cat(l4, "This Mac OS ROM file cannot switch the speed. The ROMs of "
+                                         "MacOS9-G4-Laptop-ROMs can.");
+    else if (!(caps & kCsCap7447A)) Cat(l4, "This processor is not a 7447A, so its speed cannot be switched.");
+    else if (!(caps & kCsCapGpio)) Cat(l4, "No core voltage select was found, so the speed cannot be switched.");
     else if (note[0]) Cat(l4, note);
     else if (!(caps & kCsCapLoad)) Cat(l4, "No load figures: Automatic runs at full speed.");
 }
@@ -611,51 +624,25 @@ static void AdjustMenus(Store *s)
  * the AirPort's (bottom 214) to hold them; the copyright line, OK and the window's foot keep their distances from
  * its bottom, kAboutBoxB. */
 #define kAboutW     476
-#define kAboutBoxB  263                   /* the well's bottom; 214 in 0.1d2, as the AirPort's. Measured in QEMU (0.1d3's
-                                           * first build, 250, cut the last line off): Geneva 10 lines are 13 px apart
-                                           * from the text's top at 84, and the text is 13 lines (5, an empty one, 5, an
-                                           * empty one, 1), so it ends at 84 + 169 = 253; 10 px of inset below it */
+#define kAboutBoxB  250                   /* the well's bottom; 214 in 0.1d2, as the AirPort's. Geneva 10 lines are 13 px
+                                           * apart from the text's top at 84 (measured in QEMU), and 1.2's text is 12
+                                           * lines (5, an empty one, 4, an empty one, 1), so it ends at 84 + 156 = 240;
+                                           * 10 px of inset below it. (To 1.1 it was 13 lines and 263.) */
 #define kAboutH     (kAboutBoxB + 72)     /* the copyright 18 below the well, OK 24 to 44 below, the foot 28 under OK */
 #define kAboutTextL 66                    /* the name and the well share this left edge; the icon is left of it */
 #define kAboutBoxR  456                   /* 20 px from the window's right edge */
 
 /* Geneva 10 in a 370-pixel column: each CR ends a line, so "\r\r" leaves one empty line between the parts. A longer
- * text needs kAboutBoxB moved: 13 px a line.
- *
- * 1.1: the words follow the Mac the driver found (the block's machine). The PowerBook5,4's are 1.0's exactly, the
- * 13 lines measured in QEMU. The iBook's say it has no heat brake yet. Any other Mac (QEMU's, so its screenshot
- * shows these) gets both Macs named. Why the iBook's fit without a screenshot of their own: their first part is the
- * other Macs' with words taken out ("the 15-inch PowerBook G4 (PowerBook5,4) and"), and word wrap that fills each
- * line in turn can only lose lines when words go, so it is at most as long; their second part is about 140
- * characters, 3 lines at the most at the 60 to 65 characters a line that the PowerBook's text measured; with the
- * last line, at most 12 of the well's 13. */
-#define kAboutPart1 \
-    " on Mac OS 9. Choose full speed, half speed or Automatic in this control panel, and watch the processor's " \
-    "load on its live graph. Your choice is applied at every start-up, and is stored in \322CPU Speed " \
-    "Preferences\323 in the Preferences folder.\r\r"
-#define kAboutLast "Recommended to be used in combination with the CPU Temperature Monitor"
-static const char kAboutPB54[] =
-    "Processor speed control for the 15-inch PowerBook G4 (PowerBook5,4)" kAboutPart1
-    "Like Mac OS X on this PowerBook, CPU Speed has a heat brake: once a temperature sensor under the processor or "
-    "the power supply reaches its limit, the processor runs at half speed, whatever the setting, until each sensor "
-    "that did so has cooled 2 " DEG "C below its limit. The line under the graph shows the readings and the "
-    "limits.\r\r" kAboutLast;
-static const char kAboutPB67[] =
-    "Processor speed control for the iBook G4, Mid 2005 (PowerBook6,7)" kAboutPart1
-    "CPU Speed has no heat brake on this iBook yet: it keeps the speed you choose, however warm the iBook gets. "
-    "Half speed and Automatic run it cooler.\r\r" kAboutLast;
-static const char kAboutOther[] =
-    "Processor speed control for the 15-inch PowerBook G4 (PowerBook5,4) and the iBook G4, Mid 2005 "
-    "(PowerBook6,7)" kAboutPart1
-    "On the PowerBook, as Mac OS X does there, CPU Speed has a heat brake: the processor runs at half speed while "
-    "a temperature sensor is over its limit.\r\r" kAboutLast;
-
-/* the words for the Mac the driver found; with no driver, the other Macs' */
-static const char *AboutText(const Store *s)
-{
-    UInt32 m = s->sh ? s->sh->machine : kCsMacOther;
-    return m == kCsMacPB54 ? kAboutPB54 : m == kCsMacPB67 ? kAboutPB67 : kAboutOther;
-}
+ * text needs kAboutBoxB moved: 13 px a line. One text for every Mac since 1.2, which has the heat brake on every laptop
+ * whose speed it can switch (1.1 had three, by the Mac the driver found). */
+static const char kAboutText[] =
+    "Processor speed control on Mac OS 9 for PowerBook G4 and iBook G4 models whose processor has two speeds. Choose "
+    "full speed, half speed or Automatic in this control panel, and watch the processor's load on its live graph. Your "
+    "choice is applied at every start-up, and is stored in \322CPU Speed Preferences\323 in the Preferences folder.\r\r"
+    "Like Mac OS X on these laptops, CPU Speed has a heat brake: once a temperature sensor reaches its limit, the "
+    "processor runs at half speed, whatever the setting, until each sensor that did so has cooled a little below it. "
+    "The line under the graph shows the readings and the limits.\r\r"
+    "Recommended to be used in combination with the CPU Temperature Monitor";
 
 static short ScreenDepth(void)
 {
@@ -674,7 +661,7 @@ static void ErasePlatinum(const Rect *r)
     EraseRect(r);
 }
 
-static void DrawAboutContent(WindowPtr w, ControlHandle ok, const char *desc)
+static void DrawAboutContent(WindowPtr w, ControlHandle ok)
 {
     Rect box, ir, tr;
     RGBColor saveBk;
@@ -700,7 +687,7 @@ static void DrawAboutContent(WindowPtr w, ControlHandle ok, const char *desc)
     FrameRect(&box);
     TextFont(applFont); TextSize(10); TextFace(0);
     tr = box; InsetRect(&tr, 10, 10);
-    TETextBox(desc, Len(desc), &tr, teFlushDefault);
+    TETextBox(kAboutText, Len(kAboutText), &tr, teFlushDefault);
     RGBBackColor(&saveBk);
 
     TextFont(applFont); TextSize(10); TextFace(0);            /* the copyright line, in the body's face */
@@ -729,14 +716,14 @@ static void DoAbout(Store *s)
         Boolean isDef = true;
         (void)SetControlData(ok, kControlEntireControl, kControlPushButtonDefaultTag, sizeof isDef, (Ptr)&isDef);
     }
-    DrawAboutContent(w, ok, AboutText(s));
+    DrawAboutContent(w, ok);
 
     while (go && !s->quit) {
         if (WaitNextEvent(mDownMask | keyDownMask | autoKeyMask | updateMask | activMask | highLevelEventMask, &e,
                           kSleepTicks, NULL)) {
             switch (e.what) {
             case updateEvt:
-                if ((WindowPtr)e.message == w) { BeginUpdate(w); DrawAboutContent(w, ok, AboutText(s)); EndUpdate(w); }
+                if ((WindowPtr)e.message == w) { BeginUpdate(w); DrawAboutContent(w, ok); EndUpdate(w); }
                 else if (s->dp && (WindowPtr)e.message == (WindowPtr)s->dp) {
                     BeginUpdate((WindowPtr)s->dp); DrawAll(s); EndUpdate((WindowPtr)s->dp);
                 }

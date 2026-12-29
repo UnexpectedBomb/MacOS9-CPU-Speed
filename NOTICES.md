@@ -25,8 +25,11 @@ These were read to learn how the hardware and Mac OS work. None of their code is
 - **Automatic's rule:** Apple's
   [DynamicPowerStep](https://github.com/apple-oss-distributions/DynamicPowerStep) 1.4.0.
 - **The heat brake's rule and its limits:** Apple's
-  [AppleMacRISC2PE](https://github.com/apple-oss-distributions/AppleMacRISC2PE) 180.0.12 and 187.0.5, and
+  [AppleMacRISC2PE](https://github.com/apple-oss-distributions/AppleMacRISC2PE) 180.0.12 and 187.0.5,
+  [AppleMacRISC4PE](https://github.com/apple-oss-distributions/AppleMacRISC4PE) 186.3.1, and
   [AppleHWSensor](https://github.com/apple-oss-distributions/AppleHWSensor) 155.0.2.
+- **The chips with the temperature sensors:** Apple's [AppleFan](https://github.com/apple-oss-distributions/AppleFan) 109.2.3 and 110.3.1, and
+  the [data sheet of the ADT7467](https://www.onsemi.com/pdf/datasheet/adt7467-d.pdf).
 - **The NanoKernel's calls:** Elliot Nunn's [NanoKernel](https://github.com/elliotnunn/NanoKernel) source.
 - **How Mac OS gives a driver its time:** `DeskMgr.a` in the System 7.1-era sources in Elliot Nunn's
   [boot3](https://github.com/elliotnunn/boot3), and Elliot Nunn's [classicvirtio](https://github.com/elliotnunn/classicvirtio).
