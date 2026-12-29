@@ -1,8 +1,8 @@
 # MacOS9-CPU-Speed
 
-**A Mac OS 9 control panel that runs the processor of a PowerBook G4 or iBook G4 at full or half speed, or switches by itself, and shows
+**A Mac OS 9 control panel that runs the processor of a PowerBook G4 or iBook G4 at full or half speed, or switches automatically, and shows
 its load.** The PowerPC 7447A in these laptops can run at half its speed, at a lower voltage. Mac OS X uses that whenever the Mac has
-little to do, and so the laptop stays cooler. Mac OS 9 does not know this processor and never switches it. CPU Speed does.
+little to do, helping the laptop stay cooler. Mac OS 9 does not know this processor and never switches it. CPU Speed does.
 
 > **CPU Speed needs a Mac OS ROM file that is made for it.** With any other ROM file it shows the processor's load, but cannot switch
 > the speed. Mine for the PowerBook5,4 and the PowerBook6,7 are in
@@ -38,7 +38,7 @@ switch those marked Expected. Their slower speed is exactly half.
 | PowerBook G4 12-inch, early 2003 | PowerBook6,1 | 867 MHz | 533 MHz | No, older processor |
 | PowerBook G4 17-inch, early 2003 | PowerBook5,1 | 1.0 GHz | 667 MHz | No, and not needed: it starts at full speed |
 
-**Tested** means that I ran it on that laptop. **Expected** means that nobody has tried it there yet, but the laptop has the same
+**Tested** means that I ran it on that laptop. **Expected** means that I don't have any reported confirmation of it working, but the laptop has the same
 processor and switches it in the same way.
 
 **To find the model identifier,** choose About This Mac from the Apple menu in Mac OS X, and click More Info. It is in the hardware
