@@ -29,7 +29,7 @@ switch those marked Expected. Their slower speed is exactly half.
 | PowerBook G4 12-inch, 2005 | PowerBook6,8 | 1.5 GHz | 750 MHz | **Expected** |
 | iBook G4 12- and 14-inch, 2004 | PowerBook6,5 | 1.07 (sold as 1 GHz), 1.2 or 1.33 GHz | 533, 600 or 667 MHz | **Expected** |
 | iBook G4 12-inch, mid 2005 | PowerBook6,7 | 1.33 GHz | 667 MHz | **Expected** with my ROM file, but see below |
-| PowerBook G4 15- and 17-inch, late 2005 | PowerBook5,8 and 5,9 | 1.67 GHz | 833 MHz | No. I know of nobody who got Mac OS 9 to start on them |
+| PowerBook G4 15- and 17-inch, late 2005 | PowerBook5,8 and 5,9 | 1.67 GHz | 833 MHz | No. I haven't found any reports of Mac OS 9 starting on them |
 | PowerBook G4 15-inch, late 2003 | PowerBook5,2 | 1.0 or 1.25 GHz | about 610 or 770 MHz | No, older processor |
 | PowerBook G4 17-inch, late 2003 | PowerBook5,3 | 1.33 GHz | about 815 MHz | No, older processor |
 | PowerBook G4 12-inch, late 2003 | PowerBook6,2 | 1.0 GHz | about 765 MHz | No, older processor. [NV34 CPU](https://github.com/matrasoriginal/macos9-nv34-driver) brings it to about 905 MHz |
